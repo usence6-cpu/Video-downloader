@@ -5,9 +5,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8000
 
-# Install system dependencies (ffmpeg is essential for yt-dlp merging 1080p & converting MP3)
+# Install system dependencies (ffmpeg for 1080p/MP3 & nodejs for YouTube signature deciphering)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    nodejs \
     ca-certificates \
     curl \
     && rm -rf /var/lib/apt/lists/*
@@ -23,7 +24,6 @@ RUN pip install --no-cache-dir --upgrade pip && \
     elif [ -f "backend/requirements.txt" ]; then pip install --no-cache-dir -r backend/requirements.txt; \
     else pip install --no-cache-dir fastapi uvicorn "yt-dlp[default,curl-cffi]" curl-cffi static-ffmpeg; fi
 
-# Expose default port
 EXPOSE 8000
 
 # Start FastAPI server (auto-detects if main.py is in root or backend/)

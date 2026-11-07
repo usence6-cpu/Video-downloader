@@ -1,26 +1,27 @@
-// OmniSave Frontend Application Logic
-// Directly connected to Live Railway Backend
-const API_BASE = 'https://omnisave-video-downloader-production.up.railway.app';
+// OmniSave Production Frontend Logic (Live Railway Connected)
+const API_BASE = window.location.origin.includes('http')
+  ? window.location.origin
+  : 'https://omnisave-video-downloader-production.up.railway.app';
 
 let currentVideoData = null;
 
-// Initialize Lucide icons on DOM load
 document.addEventListener('DOMContentLoaded', () => {
   lucide.createIcons();
 
   const urlInput = document.getElementById('video-url');
   const clearBtn = document.getElementById('clear-btn');
 
-  urlInput.addEventListener('input', () => {
-    if (urlInput.value.trim().length > 0) {
-      clearBtn.classList.remove('hidden');
-    } else {
-      clearBtn.classList.add('hidden');
-    }
-  });
+  if (urlInput && clearBtn) {
+    urlInput.addEventListener('input', () => {
+      if (urlInput.value.trim().length > 0) {
+        clearBtn.classList.remove('hidden');
+      } else {
+        clearBtn.classList.add('hidden');
+      }
+    });
+  }
 });
 
-// Clipboard paste helper
 async function pasteClipboard() {
   try {
     const text = await navigator.clipboard.readText();
@@ -35,7 +36,6 @@ async function pasteClipboard() {
   }
 }
 
-// Clear input field
 function clearInput() {
   const input = document.getElementById('video-url');
   input.value = '';
@@ -45,7 +45,6 @@ function clearInput() {
   input.focus();
 }
 
-// Switch between Video and Audio format tabs
 function switchTab(type) {
   const videoBtn = document.getElementById('tab-video-btn');
   const audioBtn = document.getElementById('tab-audio-btn');
@@ -65,7 +64,6 @@ function switchTab(type) {
   }
 }
 
-// Detect Platform helper
 function detectPlatform(url) {
   const u = url.toLowerCase();
   if (u.includes('youtube.com') || u.includes('youtu.be')) {
@@ -83,7 +81,6 @@ function detectPlatform(url) {
   return { name: 'Social Video', color: 'bg-indigo-600' };
 }
 
-// Fetch Video Info from Backend API
 async function fetchVideoInfo() {
   const urlInput = document.getElementById('video-url');
   const url = urlInput.value.trim();
@@ -98,7 +95,6 @@ async function fetchVideoInfo() {
     return;
   }
 
-  // Set loading state
   errorCard.classList.add('hidden');
   resultCard.classList.add('hidden');
   btnSpinner.classList.remove('hidden');
@@ -130,7 +126,6 @@ async function fetchVideoInfo() {
   }
 }
 
-// Render Result into UI
 function renderVideoResult(data, sourceUrl) {
   const resultCard = document.getElementById('result-card');
   const platform = detectPlatform(sourceUrl);
@@ -144,7 +139,6 @@ function renderVideoResult(data, sourceUrl) {
   badge.className = `absolute top-2 left-2 px-2.5 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider text-white flex items-center gap-1 ${platform.color}`;
   document.getElementById('res-platform-text').innerText = platform.name;
 
-  // Render Video Formats
   const videoContainer = document.getElementById('video-formats');
   videoContainer.innerHTML = '';
 
@@ -179,7 +173,6 @@ function renderVideoResult(data, sourceUrl) {
     videoContainer.appendChild(item);
   });
 
-  // Render Audio Formats
   const audioContainer = document.getElementById('audio-formats');
   audioContainer.innerHTML = '';
 
@@ -216,7 +209,6 @@ function renderVideoResult(data, sourceUrl) {
   resultCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-// Real download trigger connecting to live Railway backend
 function downloadMedia(encodedUrl, formatId, type, btnElement) {
   if (btnElement) {
     const originalContent = btnElement.innerHTML;
@@ -235,14 +227,10 @@ function downloadMedia(encodedUrl, formatId, type, btnElement) {
     }, 4500);
   }
 
-  // Live Railway download endpoint
   const downloadUrl = `${API_BASE}/api/download?url=${encodedUrl}&format_id=${encodeURIComponent(formatId)}&type=${type}`;
-  
-  // Trigger direct download
   window.location.href = downloadUrl;
 }
 
-// Show error helper
 function showError(msg) {
   const errorCard = document.getElementById('error-card');
   document.getElementById('error-msg').innerText = msg;
@@ -250,7 +238,6 @@ function showError(msg) {
   errorCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-// Seconds formatter (e.g. 125 -> 02:05)
 function formatDuration(sec) {
   if (!sec) return '00:00';
   const mins = Math.floor(sec / 60);
