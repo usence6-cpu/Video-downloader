@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+omnisave_downloads/
+*.mp4
+*.mp3
+*.webm
+*.m4a
+run.bat
+.git/
+.gitignore
+.vscode/
+.idea/
