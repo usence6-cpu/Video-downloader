@@ -18,7 +18,7 @@ except Exception:
 
 app = FastAPI(title="OmniSave Universal Video Downloader API")
 
-# Enable CORS for local testing & web clients
+# Enable CORS for all web clients
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -30,6 +30,21 @@ app.add_middleware(
 TEMP_DIR = Path(tempfile.gettempdir()) / "omnisave_downloads"
 TEMP_DIR.mkdir(parents=True, exist_ok=True)
 BASE_DIR = Path(__file__).resolve().parent
+
+
+def get_base_ydl_opts():
+    """Helper to return base yt-dlp options with anti-bot impersonation"""
+    opts = {
+        'quiet': True,
+        'no_warnings': True,
+        'noplaylist': True,
+    }
+    try:
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+        opts['impersonate'] = ImpersonateTarget.from_str('chrome')
+    except Exception:
+        pass
+    return opts
 
 
 def cleanup_file(path: str):
@@ -58,13 +73,8 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
     Extracts metadata, thumbnails, and available format resolutions (1080p, 720p, etc.)
     using yt-dlp across TikTok, YouTube, Instagram, Facebook, and more.
     """
-    ydl_opts = {
-        'quiet': True,
-        'no_warnings': True,
-        'skip_download': True,
-        'noplaylist': True,
-        'impersonate': 'chrome',
-    }
+    ydl_opts = get_base_ydl_opts()
+    ydl_opts['skip_download'] = True
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -81,11 +91,9 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
             video_formats = []
             audio_formats = []
 
-            # Track seen heights to avoid duplicates
             seen_heights = set()
             standard_resolutions = [1080, 720, 480, 360]
 
-            # Categorize video formats
             for f in formats:
                 height = f.get('height')
                 ext = f.get('ext', 'mp4')
@@ -111,10 +119,8 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
                         "note": "Crisp" if height >= 720 else "Fast"
                     })
 
-            # Sort video formats descending by resolution
             video_formats.sort(key=lambda x: x.get('height', 0), reverse=True)
 
-            # Fallback if no specific resolution parsed (common for TikTok or IG single stream)
             if not video_formats:
                 video_formats.append({
                     "quality": "HD Best Quality",
@@ -124,7 +130,6 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
                     "note": "Original Stream"
                 })
 
-            # Audio extraction options
             audio_formats.append({
                 "quality": "High Quality (320 kbps)",
                 "ext": "MP3",
@@ -163,36 +168,26 @@ def download_video(
     Downloads and streams the video or audio file to the user's browser.
     """
     out_template = str(TEMP_DIR / "%(id)s_%(title).50s.%(ext)s")
+    ydl_opts = get_base_ydl_opts()
+    ydl_opts['outtmpl'] = out_template
 
     if type == "audio":
-        ydl_opts = {
-            'format': 'bestaudio/best',
-            'outtmpl': out_template,
-            'impersonate': 'chrome',
-            'postprocessors': [{
-                'key': 'FFmpegExtractAudio',
-                'preferredcodec': 'mp3',
-                'preferredquality': '192',
-            }],
-            'quiet': True,
-        }
+        ydl_opts['format'] = 'bestaudio/best'
+        ydl_opts['postprocessors'] = [{
+            'key': 'FFmpegExtractAudio',
+            'preferredcodec': 'mp3',
+            'preferredquality': '192',
+        }]
     else:
-        # For standard video with audio merged
         format_selector = f"{format_id}+bestaudio/best" if format_id.isdigit() else "bestvideo+bestaudio/best"
-        ydl_opts = {
-            'format': format_selector,
-            'outtmpl': out_template,
-            'merge_output_format': 'mp4',
-            'impersonate': 'chrome',
-            'quiet': True,
-        }
+        ydl_opts['format'] = format_selector
+        ydl_opts['merge_output_format'] = 'mp4'
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
             filename = ydl.prepare_filename(info)
 
-            # Check if post-processed extension changed (e.g. mp3)
             base, _ = os.path.splitext(filename)
             if type == "audio":
                 final_file = f"{base}.mp3"
@@ -210,7 +205,6 @@ def download_video(
             if not os.path.exists(final_file):
                 raise HTTPException(status_code=500, detail="Downloaded file could not be prepared.")
 
-            # Queue cleanup after response finishes
             background_tasks.add_task(cleanup_file, final_file)
 
             return FileResponse(
@@ -223,7 +217,6 @@ def download_video(
         raise HTTPException(status_code=500, detail=f"Download failed: {str(e)}")
 
 
-# Serve frontend index.html and assets dynamically (supports flat root or frontend/ folder)
 @app.get("/")
 def serve_index():
     if (BASE_DIR / "index.html").exists():
@@ -242,7 +235,6 @@ def serve_app_js():
     raise HTTPException(status_code=404, detail="app.js not found")
 
 
-# Mount static directory if frontend exists
 if (BASE_DIR / "frontend").exists():
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "frontend")), name="static")
 

@@ -1,7 +1,6 @@
 // OmniSave Frontend Application Logic
-const API_BASE = window.location.origin.includes('http') && !window.location.origin.includes('5500') 
-  ? '' 
-  : 'http://127.0.0.1:8000';
+// Directly connected to Live Railway Backend
+const API_BASE = 'https://omnisave-video-downloader-production.up.railway.app';
 
 let currentVideoData = null;
 
@@ -41,6 +40,8 @@ function clearInput() {
   const input = document.getElementById('video-url');
   input.value = '';
   document.getElementById('clear-btn').classList.add('hidden');
+  document.getElementById('error-card').classList.add('hidden');
+  document.getElementById('result-card').classList.add('hidden');
   input.focus();
 }
 
@@ -112,7 +113,7 @@ async function fetchVideoInfo() {
 
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
-      throw new Error(errData.detail || 'Video info extract nahi ho saki. Link check karein.');
+      throw new Error(errData.detail || `Server error (${response.status}): Video extract nahi ho saki.`);
     }
 
     const data = await response.json();
@@ -120,11 +121,8 @@ async function fetchVideoInfo() {
     renderVideoResult(data, url);
 
   } catch (error) {
-    console.warn('Backend error or not running yet, falling back to mock preview:', error);
-    // If backend is offline, show demo/mock preview so user can test the UI interface immediately!
-    const mockData = getMockData(url);
-    currentVideoData = mockData;
-    renderVideoResult(mockData, url, true);
+    console.error('API Error:', error);
+    showError(error.message || 'Server se connection establish nahi ho saka. Barah-e-karam link check karein.');
   } finally {
     btnSpinner.classList.add('hidden');
     btnIcon.classList.remove('hidden');
@@ -133,7 +131,7 @@ async function fetchVideoInfo() {
 }
 
 // Render Result into UI
-function renderVideoResult(data, sourceUrl, isMock = false) {
+function renderVideoResult(data, sourceUrl) {
   const resultCard = document.getElementById('result-card');
   const platform = detectPlatform(sourceUrl);
 
@@ -150,11 +148,8 @@ function renderVideoResult(data, sourceUrl, isMock = false) {
   const videoContainer = document.getElementById('video-formats');
   videoContainer.innerHTML = '';
 
-  const formats = data.video_formats || [
-    { quality: '1080p Full HD', ext: 'MP4', format_id: '1080', size: '~45 MB', note: 'Best Quality' },
-    { quality: '720p HD', ext: 'MP4', format_id: '720', size: '~25 MB', note: 'Standard' },
-    { quality: '480p SD', ext: 'MP4', format_id: '480', size: '~14 MB', note: 'Fast' },
-    { quality: '360p', ext: 'MP4', format_id: '360', size: '~8 MB', note: 'Low Data' }
+  const formats = data.video_formats && data.video_formats.length > 0 ? data.video_formats : [
+    { quality: 'Best Quality (Original)', ext: 'MP4', format_id: 'best', size: 'HD', note: 'Original' }
   ];
 
   formats.forEach(f => {
@@ -174,7 +169,7 @@ function renderVideoResult(data, sourceUrl, isMock = false) {
         </div>
       </div>
       <button 
-        onclick="downloadMedia('${encodeURIComponent(sourceUrl)}', '${f.format_id}', 'video', ${isMock})" 
+        onclick="downloadMedia('${encodeURIComponent(sourceUrl)}', '${f.format_id}', 'video', this)" 
         class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 shadow-md shadow-blue-600/20 transition cursor-pointer"
       >
         <i data-lucide="download" class="w-3.5 h-3.5"></i>
@@ -188,9 +183,8 @@ function renderVideoResult(data, sourceUrl, isMock = false) {
   const audioContainer = document.getElementById('audio-formats');
   audioContainer.innerHTML = '';
 
-  const audioFormats = data.audio_formats || [
-    { quality: 'High Quality (320 kbps)', ext: 'MP3', format_id: 'audio_high', size: '~8 MB' },
-    { quality: 'Standard (128 kbps)', ext: 'MP3', format_id: 'audio_std', size: '~3.5 MB' }
+  const audioFormats = data.audio_formats && data.audio_formats.length > 0 ? data.audio_formats : [
+    { quality: 'High Quality (320 kbps)', ext: 'MP3', format_id: 'bestaudio/best', size: 'Audio' }
   ];
 
   audioFormats.forEach(f => {
@@ -199,7 +193,7 @@ function renderVideoResult(data, sourceUrl, isMock = false) {
     item.innerHTML = `
       <div class="flex items-center space-x-3">
         <span class="px-2 py-0.5 rounded text-[11px] font-bold bg-purple-500/20 text-purple-400 border border-purple-500/30">
-          ${f.ext}
+          ${f.ext || 'MP3'}
         </span>
         <div>
           <div class="font-semibold text-sm text-gray-200">${f.quality}</div>
@@ -207,7 +201,7 @@ function renderVideoResult(data, sourceUrl, isMock = false) {
         </div>
       </div>
       <button 
-        onclick="downloadMedia('${encodeURIComponent(sourceUrl)}', '${f.format_id}', 'audio', ${isMock})" 
+        onclick="downloadMedia('${encodeURIComponent(sourceUrl)}', '${f.format_id}', 'audio', this)" 
         class="px-4 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 shadow-md shadow-purple-600/20 transition cursor-pointer"
       >
         <i data-lucide="download" class="w-3.5 h-3.5"></i>
@@ -222,14 +216,30 @@ function renderVideoResult(data, sourceUrl, isMock = false) {
   resultCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-// Download action trigger
-function downloadMedia(encodedUrl, formatId, type, isMock) {
-  if (isMock) {
-    alert('UI Demo Mode: Backend start karne k baad original video direct download ho jayegi!');
-    return;
+// Real download trigger connecting to live Railway backend
+function downloadMedia(encodedUrl, formatId, type, btnElement) {
+  if (btnElement) {
+    const originalContent = btnElement.innerHTML;
+    btnElement.disabled = true;
+    btnElement.classList.add('opacity-75');
+    btnElement.innerHTML = `
+      <div class="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+      <span>Starting...</span>
+    `;
+
+    setTimeout(() => {
+      btnElement.disabled = false;
+      btnElement.classList.remove('opacity-75');
+      btnElement.innerHTML = originalContent;
+      lucide.createIcons();
+    }, 4500);
   }
-  const downloadUrl = `${API_BASE}/api/download?url=${encodedUrl}&format_id=${formatId}&type=${type}`;
-  window.open(downloadUrl, '_blank');
+
+  // Live Railway download endpoint
+  const downloadUrl = `${API_BASE}/api/download?url=${encodedUrl}&format_id=${encodeURIComponent(formatId)}&type=${type}`;
+  
+  // Trigger direct download
+  window.location.href = downloadUrl;
 }
 
 // Show error helper
@@ -246,23 +256,4 @@ function formatDuration(sec) {
   const mins = Math.floor(sec / 60);
   const remainder = Math.floor(sec % 60);
   return `${mins.toString().padStart(2, '0')}:${remainder.toString().padStart(2, '0')}`;
-}
-
-// Mock fallback for immediate interactive UI preview
-function getMockData(url) {
-  const platform = detectPlatform(url);
-  return {
-    title: `${platform.name} Trending Video (High Definition Demo Preview)`,
-    uploader: `@creator_${platform.name.toLowerCase()}`,
-    duration: 74,
-    thumbnail: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop',
-    video_formats: [
-      { quality: '1080p Full HD', ext: 'MP4', format_id: 'bestvideo+bestaudio/best', size: '38.4 MB', note: 'Crisp HD' },
-      { quality: '720p HD', ext: 'MP4', format_id: '720p', size: '19.2 MB', note: 'Standard' },
-      { quality: '480p SD', ext: 'MP4', format_id: '480p', size: '9.8 MB', note: 'Fast' }
-    ],
-    audio_formats: [
-      { quality: 'MP3 Audio (320 kbps)', ext: 'MP3', format_id: 'bestaudio', size: '4.8 MB' }
-    ]
-  };
 }
