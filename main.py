@@ -59,7 +59,7 @@ def cleanup_file(path: str):
 def format_bytes(bytes_num: Optional[int]) -> str:
     """Helper to convert bytes into human readable size string"""
     if not bytes_num:
-        return "Unknown size"
+        return "Auto size"
     for unit in ['B', 'KB', 'MB', 'GB']:
         if bytes_num < 1024.0:
             return f"{bytes_num:.1f} {unit}"
@@ -91,21 +91,28 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
             video_formats = []
             audio_formats = []
 
-            seen_heights = set()
-            standard_resolutions = [1080, 720, 480, 360]
+            seen_res = set()
+            standard_resolutions = [2160, 1440, 1080, 720, 576, 540, 480, 360, 240]
 
             for f in formats:
+                width = f.get('width')
                 height = f.get('height')
-                ext = f.get('ext', 'mp4')
                 vcodec = f.get('vcodec', 'none')
                 filesize = f.get('filesize') or f.get('filesize_approx')
 
-                if height and height in standard_resolutions and height not in seen_heights and vcodec != 'none':
-                    seen_heights.add(height)
-                    quality_label = f"{height}p"
-                    if height >= 1080:
+                if vcodec == 'none' or not height:
+                    continue
+
+                # Handle both horizontal (1920x1080) and vertical (1080x1920) videos
+                res = min(width, height) if width and height else height
+
+                if res in standard_resolutions and res not in seen_res:
+                    seen_res.add(res)
+                    display_res = 540 if res == 576 else res
+                    quality_label = f"{display_res}p"
+                    if display_res >= 1080:
                         quality_label += " Full HD"
-                    elif height >= 720:
+                    elif display_res >= 720:
                         quality_label += " HD"
                     else:
                         quality_label += " SD"
@@ -114,9 +121,9 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
                         "quality": quality_label,
                         "ext": "MP4",
                         "format_id": f.get('format_id') or str(height),
-                        "height": height,
+                        "height": display_res,
                         "size": format_bytes(filesize),
-                        "note": "Crisp" if height >= 720 else "Fast"
+                        "note": "Crisp" if display_res >= 720 else "Fast"
                     })
 
             video_formats.sort(key=lambda x: x.get('height', 0), reverse=True)
@@ -134,13 +141,13 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
                 "quality": "High Quality (320 kbps)",
                 "ext": "MP3",
                 "format_id": "bestaudio/best",
-                "size": "~5 MB"
+                "size": "~4 MB"
             })
             audio_formats.append({
                 "quality": "Standard (128 kbps)",
                 "ext": "MP3",
                 "format_id": "worstaudio/bestaudio",
-                "size": "~2.5 MB"
+                "size": "~2 MB"
             })
 
             return {
@@ -162,7 +169,7 @@ def download_video(
     background_tasks: BackgroundTasks,
     url: str = Query(...),
     format_id: str = Query("best"),
-    type: str = Query("video", regex="^(video|audio)$")
+    type: str = Query("video", pattern="^(video|audio)$")
 ):
     """
     Downloads and streams the video or audio file to the user's browser.
@@ -179,7 +186,13 @@ def download_video(
             'preferredquality': '192',
         }]
     else:
-        format_selector = f"{format_id}+bestaudio/best" if format_id.isdigit() else "bestvideo+bestaudio/best"
+        if format_id == "best":
+            format_selector = "bestvideo+bestaudio/best"
+        elif format_id.isdigit():
+            format_selector = f"bestvideo[height<={format_id}]+bestaudio/best[height<={format_id}]/best"
+        else:
+            format_selector = f"{format_id}+bestaudio/{format_id}/best"
+
         ydl_opts['format'] = format_selector
         ydl_opts['merge_output_format'] = 'mp4'
 
