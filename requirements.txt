@@ -1,0 +1,5 @@
+fastapi>=0.110.0
+uvicorn[standard]>=0.28.0
+yt-dlp[default,curl-cffi]>=2024.3.10
+curl-cffi>=0.7.0
+static-ffmpeg>=2.5
