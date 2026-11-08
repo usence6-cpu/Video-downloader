@@ -1,4 +1,4 @@
-// OmniSave Production Frontend Logic (Live Railway Connected)
+// AmmySave Production Frontend Logic (Live Railway Connected)
 const API_BASE = window.location.origin.includes('http')
   ? window.location.origin
   : 'https://omnisave-video-downloader-production.up.railway.app';
@@ -63,7 +63,7 @@ async function saveCookies() {
   const input = document.getElementById('cookie-textarea');
   const msgBox = document.getElementById('cookie-save-msg');
   if (!input || !input.value.trim()) {
-    alert('Bara-e-karam YouTube cookies paste karein.');
+    alert('Please paste valid YouTube cookies.');
     return;
   }
   try {
@@ -74,7 +74,7 @@ async function saveCookies() {
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.detail || 'Cookies save nahi ho sakein.');
+      throw new Error(data.detail || 'Failed to save cookies.');
     }
     if (data.status === 'warning') {
       if (msgBox) {
@@ -90,13 +90,14 @@ async function saveCookies() {
       msgBox.classList.remove('hidden');
     }
     await checkCookiesStatus();
+    const hasMissing = data.check && data.check.missing && data.check.missing.length > 0;
     setTimeout(() => {
       closeCookieModal();
       const urlInput = document.getElementById('video-url');
       if (urlInput && urlInput.value.trim()) {
         fetchVideoInfo();
       }
-    }, 900);
+    }, hasMissing ? 4000 : 900);
   } catch (err) {
     if (msgBox) {
       msgBox.className = 'text-xs text-red-400 font-medium mt-2';
@@ -185,7 +186,7 @@ async function fetchVideoInfo() {
   const btnIcon = document.getElementById('btn-icon');
 
   if (!url) {
-    showError('Bara-e-karam koi valid video URL paste karein.');
+    showError('Please paste a valid video URL.');
     return;
   }
 
@@ -203,7 +204,7 @@ async function fetchVideoInfo() {
 
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
-      throw new Error(errData.detail || `Server error (${response.status}): Video extract nahi ho saki.`);
+      throw new Error(errData.detail || `Server error (${response.status}): Could not extract video.`);
     }
 
     const data = await response.json();
@@ -212,7 +213,7 @@ async function fetchVideoInfo() {
 
   } catch (error) {
     console.error('API Error:', error);
-    showError(error.message || 'Server se connection establish nahi ho saka. Barah-e-karam link check karein.');
+    showError(error.message || 'Could not connect to server. Please check the URL and try again.');
   } finally {
     btnSpinner.classList.add('hidden');
     btnIcon.classList.remove('hidden');

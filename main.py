@@ -293,7 +293,7 @@ if sys.platform.startswith("linux"):
     ensure_bgutil_pot_server()
 
 
-app = FastAPI(title="OmniSave Universal Video Downloader API")
+app = FastAPI(title="AmmySave Universal Video Downloader API")
 
 # Enable CORS for all web clients
 app.add_middleware(
@@ -304,7 +304,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-TEMP_DIR = Path(tempfile.gettempdir()) / "omnisave_downloads"
+TEMP_DIR = Path(tempfile.gettempdir()) / "ammysave_downloads"
 TEMP_DIR.mkdir(parents=True, exist_ok=True)
 COOKIES_FILE = TEMP_DIR / "youtube_cookies.txt"
 
@@ -654,7 +654,7 @@ def save_youtube_cookies(payload: CookiePayload):
         return {
             "status": "warning",
             "configured": True,
-            "message": "Dhyan Dein: Aap ne Google.com ki cookies copy ki hain. YouTube video download ke liye https://www.youtube.com open kar ke wahan se extension se Export karein!"
+            "message": "Notice: You copied cookies from Google.com. For YouTube downloads, please open https://www.youtube.com and export cookies from there!"
         }
 
     check = analyze_cookies(normalized)
@@ -663,7 +663,7 @@ def save_youtube_cookies(payload: CookiePayload):
             "status": "warning",
             "configured": True,
             "check": check,
-            "message": "Cookies save ho gayin, lekin in mein login cookies (SAPISID / __Secure-3PAPISID) nahi hain. YouTube par login kar ke dobara Export karein."
+            "message": "Cookies saved, but essential login cookies (SAPISID / __Secure-3PAPISID) were not found. Please log into YouTube and export again."
         }
     if check["missing"]:
         return {
@@ -671,7 +671,7 @@ def save_youtube_cookies(payload: CookiePayload):
             "configured": True,
             "check": check,
             "lines": len(normalized.splitlines()) - 1,
-            "message": f"Cookies saved ({check['total']} cookies). Note: kuch login cookies missing hain ({', '.join(check['missing'][:6])}). Agar phir bhi error aaye to Incognito window se dobara Export karein."
+            "message": f"Cookies saved ({check['total']} cookies). Note: Some login cookies are missing ({', '.join(check['missing'][:6])}). If bot verification persists, try exporting from a fresh Incognito window."
         }
 
     return {
@@ -679,7 +679,7 @@ def save_youtube_cookies(payload: CookiePayload):
         "configured": True,
         "check": check,
         "lines": len(normalized.splitlines()) - 1,
-        "message": "YouTube cookies successfully saved! Ab har YouTube video bina bot-error ke download hogi."
+        "message": "YouTube cookies successfully saved! Videos will now download without bot verification issues."
     }
 
 
@@ -854,9 +854,9 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
     except Exception as e:
         err = str(e)
         if "unavailable" in err.lower() or "dastiyab" in err.lower():
-            detail = "Yeh video YouTube par unavailable ya delete ho chuki hai. Bara-e-karam YouTube par chalne wali koi doosri video try karein."
+            detail = "This video is unavailable or has been removed from YouTube. Please try another video."
         elif "bot" in err.lower() or "sign in" in err.lower():
-            detail = "YouTube bot verification trigger ho gaya hai. Bara-e-karam YouTube Cookies add karein."
+            detail = "YouTube bot verification triggered. Please add YouTube cookies using the setup button."
         else:
             detail = f"Error extracting video: {err}"
         raise HTTPException(status_code=400, detail=detail)
@@ -939,16 +939,16 @@ def download_video(
     except Exception as e:
         err = str(e)
         if "unavailable" in err.lower() or "dastiyab" in err.lower():
-            detail = "Download failed: Yeh video YouTube par unavailable ya delete ho chuki hai."
+            detail = "Download failed: This video is unavailable or has been removed from YouTube."
         elif "requested format is not available" in err.lower():
-            detail = "Download failed: Yeh format is video ke liye available nahi hai ya video remove ho chuki hai."
+            detail = "Download failed: The requested format is not available for this video or it has been removed."
         else:
             detail = f"Download failed: {err}"
         raise HTTPException(status_code=500, detail=detail)
 
 
 # Embedded Production Frontend JavaScript (No Demo Mode, Direct Live Railway Calls + YouTube Cookie Setup)
-JS_CODE = """// OmniSave Production Frontend Logic (Live Railway Connected)
+JS_CODE = """// AmmySave Production Frontend Logic (Live Railway Connected)
 const API_BASE = window.location.origin.includes('http')
   ? window.location.origin
   : 'https://omnisave-video-downloader-production.up.railway.app';
@@ -1013,7 +1013,7 @@ async function saveCookies() {
   const input = document.getElementById('cookie-textarea');
   const msgBox = document.getElementById('cookie-save-msg');
   if (!input || !input.value.trim()) {
-    alert('Bara-e-karam YouTube cookies paste karein.');
+    alert('Please paste valid YouTube cookies.');
     return;
   }
   try {
@@ -1024,7 +1024,7 @@ async function saveCookies() {
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.detail || 'Cookies save nahi ho sakein.');
+      throw new Error(data.detail || 'Failed to save cookies.');
     }
     if (data.status === 'warning') {
       if (msgBox) {
@@ -1136,7 +1136,7 @@ async function fetchVideoInfo() {
   const btnIcon = document.getElementById('btn-icon');
 
   if (!url) {
-    showError('Bara-e-karam koi valid video URL paste karein.');
+    showError('Please paste a valid video URL.');
     return;
   }
 
@@ -1154,7 +1154,7 @@ async function fetchVideoInfo() {
 
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
-      throw new Error(errData.detail || `Server error (${response.status}): Video extract nahi ho saki.`);
+      throw new Error(errData.detail || `Server error (${response.status}): Could not extract video.`);
     }
 
     const data = await response.json();
@@ -1163,7 +1163,7 @@ async function fetchVideoInfo() {
 
   } catch (error) {
     console.error('API Error:', error);
-    showError(error.message || 'Server se connection establish nahi ho saka. Barah-e-karam link check karein.');
+    showError(error.message || 'Could not connect to server. Please check the URL and try again.');
   } finally {
     btnSpinner.classList.add('hidden');
     btnIcon.classList.remove('hidden');
@@ -1305,7 +1305,7 @@ HTML_PAGE = f"""<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>OmniSave - Universal Social Video Downloader</title>
+  <title>AmmySave - Universal Social Video Downloader</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
   <script>
@@ -1357,7 +1357,7 @@ HTML_PAGE = f"""<!DOCTYPE html>
           <i data-lucide="download-cloud" class="w-5 h-5 text-white"></i>
         </div>
         <span class="text-xl font-bold tracking-tight bg-gradient-to-r from-white via-gray-200 to-blue-400 bg-clip-text text-transparent">
-          OmniSave<span class="text-blue-500">.io</span>
+          AmmySave<span class="text-blue-500">.io</span>
         </span>
       </div>
 
@@ -1396,7 +1396,7 @@ HTML_PAGE = f"""<!DOCTYPE html>
         </span>
       </h1>
       <p class="text-gray-400 max-w-xl mx-auto text-base sm:text-lg">
-        TikTok, YouTube, Facebook, and Instagram videos download karein bina watermark ke, high resolution (1080p, 720p, MP3) format mn.
+        Download videos from TikTok, YouTube, Facebook, and Instagram without watermarks in high resolution (1080p, 720p, MP3) format.
       </p>
     </div>
 
@@ -1466,14 +1466,14 @@ HTML_PAGE = f"""<!DOCTYPE html>
       <i data-lucide="alert-circle" class="w-5 h-5 flex-shrink-0 mt-0.5"></i>
       <div class="flex-grow">
         <h4 class="font-semibold text-sm">Download Error</h4>
-        <p id="error-msg" class="text-xs text-red-300/90 mt-0.5">Link invalid hai ya video private hai. Bara-e-karam link check karein.</p>
+        <p id="error-msg" class="text-xs text-red-300/90 mt-0.5">Invalid link or private video. Please verify the URL and try again.</p>
         <button
           id="error-cookie-btn"
           onclick="openCookieModal()"
           class="hidden mt-3 px-3.5 py-1.5 bg-red-500/20 hover:bg-red-500/30 text-red-200 border border-red-500/40 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
         >
           <i data-lucide="key" class="w-3.5 h-3.5"></i>
-          YouTube Anti-Bot Cookies Add Karein (1-Minute Fix)
+          Add YouTube Anti-Bot Cookies (1-Minute Fix)
         </button>
       </div>
     </div>
@@ -1537,7 +1537,7 @@ HTML_PAGE = f"""<!DOCTYPE html>
         </div>
         <h3 class="font-bold text-white text-base mb-1">1. Copy Video URL</h3>
         <p class="text-xs text-gray-400 leading-relaxed">
-          TikTok, YouTube Shorts, Instagram Reels ya Facebook video ka link copy karein.
+          Copy the link of any TikTok, YouTube Shorts, Instagram Reels, or Facebook video.
         </p>
       </div>
 
@@ -1547,7 +1547,7 @@ HTML_PAGE = f"""<!DOCTYPE html>
         </div>
         <h3 class="font-bold text-white text-base mb-1">2. Choose Format</h3>
         <p class="text-xs text-gray-400 leading-relaxed">
-          Apni marzi ka format aur quality select karein jesy 1080p, 720p, ya direct MP3 Audio.
+          Select your preferred format and quality such as 1080p, 720p, or direct MP3 audio.
         </p>
       </div>
 
@@ -1557,7 +1557,7 @@ HTML_PAGE = f"""<!DOCTYPE html>
         </div>
         <h3 class="font-bold text-white text-base mb-1">3. Fast Download</h3>
         <p class="text-xs text-gray-400 leading-relaxed">
-          High-speed download button dabayein or video bina kisi watermark ke save karein.
+          Click the high-speed download button to save your media without watermarks.
         </p>
       </div>
     </div>
@@ -1565,20 +1565,20 @@ HTML_PAGE = f"""<!DOCTYPE html>
     <div id="faq" class="glassmorphism p-8 rounded-2xl border border-gray-800 mb-12">
       <h3 class="text-xl font-bold text-white mb-6 flex items-center gap-2">
         <i data-lucide="help-circle" class="w-5 h-5 text-blue-400"></i>
-        Aksar Poochey Janay Walay Sawalat (FAQ)
+        Frequently Asked Questions (FAQ)
       </h3>
       <div class="space-y-4 text-sm">
         <div class="border-b border-gray-800/80 pb-3">
-          <h4 class="font-semibold text-gray-200 mb-1">Kia ye website bilkul free ha?</h4>
-          <p class="text-xs text-gray-400">Ji haan! Ye tool 100% free hai aur koi subscription ya account creation ki zaroorat nahi hai.</p>
+          <h4 class="font-semibold text-gray-200 mb-1">Is this website completely free?</h4>
+          <p class="text-xs text-gray-400">Yes! This tool is 100% free to use with no subscription or account registration required.</p>
         </div>
         <div class="border-b border-gray-800/80 pb-3">
-          <h4 class="font-semibold text-gray-200 mb-1">Kia TikTok videos bina watermark ke download hongi?</h4>
-          <p class="text-xs text-gray-400">Beshak, hamara backend scraper TikTok ki original HD video directly extract karta hai bina kisi watermark ke.</p>
+          <h4 class="font-semibold text-gray-200 mb-1">Are TikTok videos downloaded without watermarks?</h4>
+          <p class="text-xs text-gray-400">Absolutely! Our backend directly extracts the original HD video stream without any watermark.</p>
         </div>
         <div class="border-b border-gray-800/80 pb-3">
-          <h4 class="font-semibold text-gray-200 mb-1">Download kahan save hoga?</h4>
-          <p class="text-xs text-gray-400">Aap k browser ka default Downloads folder (mobile ya PC) mn video direct save ho jayegi.</p>
+          <h4 class="font-semibold text-gray-200 mb-1">Where will my downloads be saved?</h4>
+          <p class="text-xs text-gray-400">Your downloads are automatically saved to your browser's default Downloads folder on mobile or desktop.</p>
         </div>
       </div>
     </div>
@@ -1597,17 +1597,17 @@ HTML_PAGE = f"""<!DOCTYPE html>
         </button>
       </div>
       <p class="text-xs text-gray-300 leading-relaxed mb-3">
-        Agar Railway ke cloud IP par YouTube <b>"Sign in to confirm you're not a bot"</b> dikhaye, to apni YouTube cookies yahan paste kar dein (Netscape <code>cookies.txt</code>, <b>Cookie-Editor JSON</b>, ya raw Cookie header):
+        If YouTube displays <b>"Sign in to confirm you're not a bot"</b> on cloud servers, paste your YouTube cookies here (Netscape <code>cookies.txt</code>, <b>Cookie-Editor JSON</b>, or raw Cookie header):
       </p>
       <ol class="text-xs text-gray-400 list-decimal list-inside space-y-1.5 mb-4">
-        <li>Chrome mn <b><a href="https://www.youtube.com" target="_blank" class="text-blue-400 underline font-semibold">https://www.youtube.com</a></b> open karein (google.com par nahi, youtube.com par kholna hai).</li>
-        <li>YouTube page par extension icon par click kar ke <b>Export / Copy</b> karein (domain .youtube.com hona chahiye).</li>
-        <li>Niche box mn paste kar ke <b>Save Cookies</b> par click karein.</li>
+        <li>Open <b><a href="https://www.youtube.com" target="_blank" class="text-blue-400 underline font-semibold">https://www.youtube.com</a></b> in Chrome (make sure you are on youtube.com, not google.com).</li>
+        <li>On the YouTube page, click your cookie extension icon and click <b>Export / Copy</b> (domain should be .youtube.com).</li>
+        <li>Paste the cookies into the box below and click <b>Save Cookies</b>.</li>
       </ol>
       <textarea
         id="cookie-textarea"
         rows="6"
-        placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;... (ya JSON / Cookie header paste karein)"
+        placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;... (or paste JSON / Cookie header)"
         class="w-full bg-dark-900/90 text-gray-200 font-mono text-xs p-3 rounded-xl border border-gray-700 focus:border-blue-500 focus:outline-none"
       ></textarea>
       <div id="cookie-save-msg" class="hidden"></div>
@@ -1638,7 +1638,7 @@ HTML_PAGE = f"""<!DOCTYPE html>
 
   <footer class="w-full border-t border-gray-800/80 py-8 bg-dark-900 text-center text-xs text-gray-500">
     <div class="max-w-6xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-4">
-      <p>&copy; 2026 OmniSave Downloader. All rights reserved.</p>
+      <p>&copy; 2026 AmmySave Downloader. All rights reserved.</p>
       <p class="text-gray-600">Educational purpose only. Respect platform copyright & terms of service.</p>
     </div>
   </footer>

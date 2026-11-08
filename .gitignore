@@ -36,6 +36,7 @@ venv.bak/
 
 # Temporary downloads cache
 omnisave_downloads/
+ammysave_downloads/
 *.mp4
 *.mp3
 *.webm
