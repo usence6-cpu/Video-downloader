@@ -72,6 +72,10 @@ def normalize_to_netscape_cookies(raw: str) -> str:
             parts = line.split("\t")
             if len(parts) >= 7:
                 out.append("\t".join(parts[:7]))
+                if "google.com" in parts[0] and "youtube" not in parts[0]:
+                    yt_parts = list(parts[:7])
+                    yt_parts[0] = ".youtube.com"
+                    out.append("\t".join(yt_parts))
         return "\n".join(out) + "\n"
 
     # Case 2: JSON array from Cookie-Editor / EditThisCookie Chrome extensions
@@ -163,56 +167,66 @@ def get_base_ydl_opts(use_impersonate: bool = True):
 def build_youtube_strategy_list() -> list[dict]:
     """
     Builds ordered multi-layer fallback configurations for YouTube extraction on datacenter IPs (Railway).
+    Bypasses datacenter bot checks by skipping the desktop webpage and using TV/Embedded Innertube clients.
     """
     strategies = []
     cookie_path = get_active_cookiefile()
 
-    # If user configured cookies, try authenticated extraction first
-    if cookie_path:
-        strategies.append({
-            'use_impersonate': False,
-            'cookiefile': cookie_path,
-            'extractor_args': {
-                'youtube': {
-                    'player_client': ['web_embedded', 'tv_samsung', 'mweb', 'web'],
-                }
-            }
-        })
-        strategies.append({
-            'use_impersonate': False,
-            'cookiefile': cookie_path,
-        })
-
-    # Unauthenticated Strategy 1: Skip desktop webpage (avoids tainted datacenter visitorData) + TV/Embedded/VisionOS clients
-    strategies.append({
+    # Strategy 1: Optimal TV Samsung + Web Embedded with player_skip webpage (works on datacenter IPs)
+    strat1 = {
         'use_impersonate': False,
         'extractor_args': {
             'youtube': {
                 'player_skip': ['webpage'],
-                'player_client': ['tv_samsung', 'tv', 'tv_downgraded', 'web_embedded', 'visionos'],
+                'player_client': ['tv_samsung', 'web_embedded'],
             }
         }
-    })
+    }
+    if cookie_path:
+        strat1['cookiefile'] = cookie_path
+    strategies.append(strat1)
 
-    # Unauthenticated Strategy 2: Embedded + Mobile Web + iOS + Android VR + TV Samsung
-    strategies.append({
+    # Strategy 2: Web Embedded + TV Samsung + MWeb
+    strat2 = {
         'use_impersonate': False,
         'extractor_args': {
             'youtube': {
-                'player_client': ['web_embedded', 'tv_samsung', 'mweb', 'ios', 'android_vr', 'visionos'],
+                'player_skip': ['webpage'],
+                'player_client': ['web_embedded', 'tv_samsung', 'mweb', 'android_vr'],
             }
         }
-    })
+    }
+    if cookie_path:
+        strat2['cookiefile'] = cookie_path
+    strategies.append(strat2)
 
-    # Unauthenticated Strategy 3: Default clients with Node JS runtime & bgutil PO-Token provider
-    strategies.append({
+    # Strategy 3: TV Samsung only
+    strat3 = {
         'use_impersonate': False,
-    })
+        'extractor_args': {
+            'youtube': {
+                'player_skip': ['webpage'],
+                'player_client': ['tv_samsung'],
+            }
+        }
+    }
+    if cookie_path:
+        strat3['cookiefile'] = cookie_path
+    strategies.append(strat3)
 
-    # Unauthenticated Strategy 4: Chrome TLS impersonation fallback
-    strategies.append({
+    # Strategy 4: Fallback with Chrome TLS impersonation
+    strat4 = {
         'use_impersonate': True,
-    })
+        'extractor_args': {
+            'youtube': {
+                'player_skip': ['webpage'],
+                'player_client': ['tv_samsung', 'web_embedded'],
+            }
+        }
+    }
+    if cookie_path:
+        strat4['cookiefile'] = cookie_path
+    strategies.append(strat4)
 
     return strategies
 
@@ -303,6 +317,16 @@ def save_youtube_cookies(payload: CookiePayload):
             detail="Invalid cookies format. Paste Netscape cookies.txt, JSON from Cookie-Editor, or raw Cookie header."
         )
     COOKIES_FILE.write_text(normalized, encoding="utf-8")
+
+    # Check if user exported from youtube.com vs google.com
+    is_yt = any(k in payload.cookies.lower() for k in ["youtube.com", "login_info", "visitor_info1_live", "__secure-1psid", "sapisid"])
+    if not is_yt and ("google.com" in payload.cookies.lower()):
+        return {
+            "status": "warning",
+            "configured": True,
+            "message": "Dhyan Dein: Aap ne Google.com ki cookies copy ki hain. YouTube video download ke liye https://www.youtube.com open kar ke wahan se extension se Export karein!"
+        }
+
     return {
         "status": "ok",
         "configured": True,
@@ -561,6 +585,14 @@ async function saveCookies() {
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.detail || 'Cookies save nahi ho sakein.');
+    }
+    if (data.status === 'warning') {
+      if (msgBox) {
+        msgBox.className = 'text-xs text-amber-300 bg-amber-500/20 border border-amber-500/40 p-2.5 rounded-lg font-medium mt-2 leading-relaxed';
+        msgBox.innerText = data.message;
+        msgBox.classList.remove('hidden');
+      }
+      return;
     }
     if (msgBox) {
       msgBox.className = 'text-xs text-emerald-400 font-medium mt-2';
@@ -1126,9 +1158,9 @@ HTML_PAGE = f"""<!DOCTYPE html>
       <p class="text-xs text-gray-300 leading-relaxed mb-3">
         Agar Railway ke cloud IP par YouTube <b>"Sign in to confirm you're not a bot"</b> dikhaye, to apni YouTube cookies yahan paste kar dein (Netscape <code>cookies.txt</code>, <b>Cookie-Editor JSON</b>, ya raw Cookie header):
       </p>
-      <ol class="text-xs text-gray-400 list-decimal list-inside space-y-1 mb-4">
-        <li>Chrome mn <b>"Get cookies.txt LOCALLY"</b> ya <b>"Cookie-Editor"</b> extension install karein.</li>
-        <li><b>youtube.com</b> open kar ke extension se cookies <b>Export / Copy</b> karein.</li>
+      <ol class="text-xs text-gray-400 list-decimal list-inside space-y-1.5 mb-4">
+        <li>Chrome mn <b><a href="https://www.youtube.com" target="_blank" class="text-blue-400 underline font-semibold">https://www.youtube.com</a></b> open karein (google.com par nahi, youtube.com par kholna hai).</li>
+        <li>YouTube page par extension icon par click kar ke <b>Export / Copy</b> karein (domain .youtube.com hona chahiye).</li>
         <li>Niche box mn paste kar ke <b>Save Cookies</b> par click karein.</li>
       </ol>
       <textarea

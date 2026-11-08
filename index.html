@@ -297,9 +297,9 @@
       <p class="text-xs text-gray-300 leading-relaxed mb-3">
         Agar Railway ke cloud IP par YouTube <b>"Sign in to confirm you're not a bot"</b> dikhaye, to apni YouTube cookies yahan paste kar dein (Netscape <code>cookies.txt</code>, <b>Cookie-Editor JSON</b>, ya raw Cookie header):
       </p>
-      <ol class="text-xs text-gray-400 list-decimal list-inside space-y-1 mb-4">
-        <li>Chrome mn <b>"Get cookies.txt LOCALLY"</b> ya <b>"Cookie-Editor"</b> extension install karein.</li>
-        <li><b>youtube.com</b> open kar ke extension se cookies <b>Export / Copy</b> karein.</li>
+      <ol class="text-xs text-gray-400 list-decimal list-inside space-y-1.5 mb-4">
+        <li>Chrome mn <b><a href="https://www.youtube.com" target="_blank" class="text-blue-400 underline font-semibold">https://www.youtube.com</a></b> open karein (google.com par nahi, youtube.com par kholna hai).</li>
+        <li>YouTube page par extension icon par click kar ke <b>Export / Copy</b> karein (domain .youtube.com hona chahiye).</li>
         <li>Niche box mn paste kar ke <b>Save Cookies</b> par click karein.</li>
       </ol>
       <textarea
@@ -419,6 +419,14 @@ async function saveCookies() {
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.detail || 'Cookies save nahi ho sakein.');
+    }
+    if (data.status === 'warning') {
+      if (msgBox) {
+        msgBox.className = 'text-xs text-amber-300 bg-amber-500/20 border border-amber-500/40 p-2.5 rounded-lg font-medium mt-2 leading-relaxed';
+        msgBox.innerText = data.message;
+        msgBox.classList.remove('hidden');
+      }
+      return;
     }
     if (msgBox) {
       msgBox.className = 'text-xs text-emerald-400 font-medium mt-2';

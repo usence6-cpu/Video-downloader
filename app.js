@@ -76,6 +76,14 @@ async function saveCookies() {
     if (!res.ok) {
       throw new Error(data.detail || 'Cookies save nahi ho sakein.');
     }
+    if (data.status === 'warning') {
+      if (msgBox) {
+        msgBox.className = 'text-xs text-amber-300 bg-amber-500/20 border border-amber-500/40 p-2.5 rounded-lg font-medium mt-2 leading-relaxed';
+        msgBox.innerText = data.message;
+        msgBox.classList.remove('hidden');
+      }
+      return;
+    }
     if (msgBox) {
       msgBox.className = 'text-xs text-emerald-400 font-medium mt-2';
       msgBox.innerText = data.message || 'Cookies saved!';
