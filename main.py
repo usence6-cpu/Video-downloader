@@ -152,6 +152,7 @@ def get_base_ydl_opts(use_impersonate: bool = True, for_download: bool = False):
         'no_warnings': True,
         'noplaylist': True,
         'geo_bypass': True,
+        'plugin_dirs': [],
         # Enable Node.js runtime explicitly so yt-dlp solves YouTube JS/n-challenges on Railway
         'js_runtimes': {'node': {}},
     }
@@ -174,13 +175,31 @@ def get_base_ydl_opts(use_impersonate: bool = True, for_download: bool = False):
 def build_youtube_strategy_list() -> list[dict]:
     """
     Builds ordered multi-layer fallback configurations for YouTube extraction on datacenter IPs (Railway).
-    Bypasses datacenter bot checks by skipping the desktop webpage and using TV/Embedded Innertube clients.
+    When cookies are provided: prioritizes real authenticated desktop browser sessions with Chrome impersonation.
+    When cookies are absent: uses TV/Embedded clients with webpage-skip to bypass bot checks.
     """
     strategies = []
     cookie_path = get_active_cookiefile()
 
-    # Strategy 1: Optimal TV Samsung + Web Embedded with player_skip webpage (works on datacenter IPs)
-    strat1 = {
+    # Strategy 1 (If cookies exist): Standard Web client with Cookies & Chrome TLS Impersonation
+    # This uses the real desktop session exported by the user with full 1080p, 720p, 480p streams!
+    if cookie_path:
+        strategies.append({
+            'use_impersonate': True,
+            'cookiefile': cookie_path,
+        })
+        strategies.append({
+            'use_impersonate': False,
+            'cookiefile': cookie_path,
+            'extractor_args': {
+                'youtube': {
+                    'player_client': ['web', 'web_embedded', 'tv_samsung'],
+                }
+            }
+        })
+
+    # Strategy 2: TV Samsung + Web Embedded without webpage (Bypasses datacenter bot check when anonymous)
+    strat_tv = {
         'use_impersonate': False,
         'extractor_args': {
             'youtube': {
@@ -190,50 +209,32 @@ def build_youtube_strategy_list() -> list[dict]:
         }
     }
     if cookie_path:
-        strat1['cookiefile'] = cookie_path
-    strategies.append(strat1)
+        strat_tv['cookiefile'] = cookie_path
+    strategies.append(strat_tv)
 
-    # Strategy 2: Web Embedded + TV Samsung + MWeb
-    strat2 = {
+    # Strategy 3: MWeb + Web Embedded + TV Samsung
+    strat_mweb = {
         'use_impersonate': False,
         'extractor_args': {
             'youtube': {
                 'player_skip': ['webpage'],
-                'player_client': ['web_embedded', 'tv_samsung', 'mweb', 'android_vr'],
+                'player_client': ['mweb', 'web_embedded', 'tv_samsung'],
             }
         }
     }
     if cookie_path:
-        strat2['cookiefile'] = cookie_path
-    strategies.append(strat2)
-
-    # Strategy 3: TV Samsung only
-    strat3 = {
-        'use_impersonate': False,
-        'extractor_args': {
-            'youtube': {
-                'player_skip': ['webpage'],
-                'player_client': ['tv_samsung'],
-            }
-        }
-    }
-    if cookie_path:
-        strat3['cookiefile'] = cookie_path
-    strategies.append(strat3)
+        strat_mweb['cookiefile'] = cookie_path
+    strategies.append(strat_mweb)
 
     # Strategy 4: Fallback with Chrome TLS impersonation
-    strat4 = {
+    strategies.append({
         'use_impersonate': True,
         'extractor_args': {
             'youtube': {
-                'player_skip': ['webpage'],
                 'player_client': ['tv_samsung', 'web_embedded'],
             }
         }
-    }
-    if cookie_path:
-        strat4['cookiefile'] = cookie_path
-    strategies.append(strat4)
+    })
 
     return strategies
 
@@ -352,6 +353,38 @@ def clear_youtube_cookies():
     return {"status": "cleared", "configured": False}
 
 
+@app.get("/api/debug")
+def debug_extraction(url: str = Query("https://youtu.be/k_mx4THsQik")):
+    import traceback
+    result = {
+        "cookiefile_exists": get_active_cookiefile() is not None,
+        "strategies_tested": []
+    }
+    strategies = build_youtube_strategy_list()
+    for idx, strat in enumerate(strategies):
+        strat_info = {"index": idx, "config": str(strat)}
+        opts = get_base_ydl_opts(use_impersonate=strat.get('use_impersonate', False), for_download=False)
+        if 'cookiefile' in strat: opts['cookiefile'] = strat['cookiefile']
+        if 'extractor_args' in strat: opts['extractor_args'] = strat['extractor_args']
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                strat_info["status"] = "success"
+                strat_info["title"] = info.get("title")
+                formats = info.get("formats", [])
+                strat_info["formats_count"] = len(formats)
+                strat_info["sample_formats"] = [
+                    {"id": f.get("format_id"), "ext": f.get("ext"), "height": f.get("height"), "vcodec": f.get("vcodec"), "acodec": f.get("acodec")}
+                    for f in formats[:15]
+                ]
+        except Exception as e:
+            strat_info["status"] = "error"
+            strat_info["error"] = str(e)
+            strat_info["trace"] = traceback.format_exc()
+        result["strategies_tested"].append(strat_info)
+    return result
+
+
 @app.get("/api/info")
 def get_video_info(url: str = Query(..., description="Target video URL")):
     """
@@ -417,13 +450,11 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
         video_formats.sort(key=lambda x: x.get('height', 0), reverse=True)
 
         if not video_formats:
-            video_formats.append({
-                "quality": "HD Best Quality",
-                "ext": "MP4",
-                "format_id": "best",
-                "size": format_bytes(info.get('filesize') or info.get('filesize_approx')),
-                "note": "Original Stream"
-            })
+            video_formats.extend([
+                {"quality": "1080p Full HD", "ext": "MP4", "format_id": "1080", "height": 1080, "size": "Crisp MP4", "note": "High Quality"},
+                {"quality": "720p HD", "ext": "MP4", "format_id": "720", "height": 720, "size": "Fast MP4", "note": "Standard"},
+                {"quality": "480p SD", "ext": "MP4", "format_id": "480", "height": 480, "size": "Light MP4", "note": "Fast"},
+            ])
 
         audio_formats.append({
             "quality": "High Quality (320 kbps)",
@@ -485,28 +516,13 @@ def download_video(
         if format_id.isdigit():
             h = int(format_id)
             format_selector = (
-                f"bestvideo[height<={h}][ext=mp4]+bestaudio[ext=m4a]/"
                 f"bestvideo[height<={h}]+bestaudio/"
-                f"best[height<={h}][ext=mp4]/"
                 f"best[height<={h}]/"
                 f"bestvideo+bestaudio/"
                 f"best"
             )
-        elif format_id == "best":
-            format_selector = (
-                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-                "bestvideo+bestaudio/"
-                "best[ext=mp4]/"
-                "best"
-            )
         else:
-            format_selector = (
-                f"{format_id}+bestaudio[ext=m4a]/"
-                f"{format_id}+bestaudio/"
-                f"{format_id}/"
-                f"bestvideo+bestaudio/"
-                f"best"
-            )
+            format_selector = "bestvideo+bestaudio/best"
 
         extra_opts['format'] = format_selector
         extra_opts['merge_output_format'] = 'mp4'
