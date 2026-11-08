@@ -152,6 +152,8 @@ def get_base_ydl_opts(use_impersonate: bool = True):
         'no_warnings': True,
         'noplaylist': True,
         'geo_bypass': True,
+        'format': 'all/best',
+        'ignore_no_formats_error': True,
         # Enable Node.js runtime explicitly so yt-dlp solves YouTube JS/n-challenges on Railway
         'js_runtimes': {'node': {}},
     }
