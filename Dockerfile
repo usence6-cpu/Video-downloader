@@ -5,19 +5,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8000
 
-# Install system dependencies (ffmpeg for 1080p/MP3 & nodejs for YouTube JS challenge deciphering)
+# Install system dependencies (ffmpeg for 1080p/MP3, nodejs for YouTube JS challenge deciphering, unzip)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     nodejs \
     ca-certificates \
     curl \
+    unzip \
     && rm -rf /var/lib/apt/lists/*
 
-# Install bgutil-pot Rust PO-Token server & matching yt-dlp plugin for YouTube Datacenter Anti-Bot bypass
+# Install bgutil-pot Rust PO-Token server & extract matching yt-dlp plugin for YouTube Datacenter Anti-Bot bypass
 RUN curl -sSL https://github.com/jim60105/bgutil-ytdlp-pot-provider-rs/releases/latest/download/bgutil-pot-linux-x86_64 -o /usr/local/bin/bgutil-pot && \
     chmod +x /usr/local/bin/bgutil-pot && \
     mkdir -p /etc/yt-dlp/plugins && \
-    curl -sSL https://github.com/jim60105/bgutil-ytdlp-pot-provider-rs/releases/latest/download/bgutil-ytdlp-pot-provider-rs.zip -o /etc/yt-dlp/plugins/bgutil-ytdlp-pot-provider-rs.zip || true
+    curl -sSL https://github.com/jim60105/bgutil-ytdlp-pot-provider-rs/releases/latest/download/bgutil-ytdlp-pot-provider-rs.zip -o /tmp/bgutil-plugin.zip && \
+    unzip -q -o /tmp/bgutil-plugin.zip -d /etc/yt-dlp/plugins/ && \
+    rm -f /tmp/bgutil-plugin.zip || true
 
 WORKDIR /app
 
@@ -34,4 +37,4 @@ RUN pip install --no-cache-dir --upgrade pip && \
 EXPOSE 8000
 
 # Start background PO-Token server (port 4416) + FastAPI server
-CMD ["sh", "-c", "(if command -v bgutil-pot >/dev/null 2>&1; then bgutil-pot server --host 127.0.0.1 --port 4416 >/dev/null 2>&1 & fi) && if [ -f main.py ]; then uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}; else uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000}; fi"]
+CMD ["sh", "-c", "(if command -v bgutil-pot >/dev/null 2>&1; then bgutil-pot server --host 127.0.0.1 --port 4416 >/dev/null 2>&1 & sleep 1; fi) && if [ -f main.py ]; then uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}; else uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000}; fi"]

@@ -1,8 +1,17 @@
+from __future__ import annotations
+
+import abc
 import base64
+import functools
 import json
 import os
 import shutil
+import socket
+import subprocess
+import sys
 import tempfile
+import time
+import urllib.request
 from pathlib import Path
 from typing import Optional
 from fastapi import FastAPI, HTTPException, Query, BackgroundTasks
@@ -17,6 +26,272 @@ try:
     static_ffmpeg.add_paths(weak=True)
 except Exception:
     pass
+
+
+# ==============================================================================
+# BUILT-IN YOUTUBE PO-TOKEN PROVIDER (BgUtil HTTP + CLI for Datacenter IPs)
+# Registers directly into yt-dlp's PoTokenProvider registry so Railway containers
+# always generate valid PLAYER & GVS PO-Tokens via bgutil-pot (port 4416 or CLI)
+# even without external plugin directories.
+# ==============================================================================
+try:
+    from yt_dlp.extractor.youtube.pot.provider import (
+        ExternalRequestFeature,
+        PoTokenContext,
+        PoTokenProvider,
+        PoTokenProviderError,
+        PoTokenProviderRejectedRequest,
+        PoTokenRequest,
+        PoTokenResponse,
+        register_preference,
+        register_provider,
+    )
+    from yt_dlp.extractor.youtube.pot.utils import (
+        WEBPO_CLIENTS,
+        get_webpo_content_binding,
+    )
+    from yt_dlp.networking.common import Request as YdlRequest
+    from yt_dlp.utils import Popen as YdlPopen, js_to_json
+    from yt_dlp.utils.traversal import traverse_obj
+
+    class OmniBgUtilPTPBase(PoTokenProvider, abc.ABC):
+        PROVIDER_VERSION = '0.8.1'
+        BUG_REPORT_LOCATION = 'https://github.com/jim60105/bgutil-ytdlp-pot-provider-rs/issues'
+        _SUPPORTED_EXTERNAL_REQUEST_FEATURES = (
+            ExternalRequestFeature.PROXY_SCHEME_HTTP,
+            ExternalRequestFeature.PROXY_SCHEME_HTTPS,
+            ExternalRequestFeature.PROXY_SCHEME_SOCKS4,
+            ExternalRequestFeature.PROXY_SCHEME_SOCKS4A,
+            ExternalRequestFeature.PROXY_SCHEME_SOCKS5,
+            ExternalRequestFeature.PROXY_SCHEME_SOCKS5H,
+            ExternalRequestFeature.SOURCE_ADDRESS,
+            ExternalRequestFeature.DISABLE_TLS_VERIFICATION,
+        )
+        _SUPPORTED_CLIENTS = WEBPO_CLIENTS
+        _SUPPORTED_CONTEXTS = (
+            PoTokenContext.GVS,
+            PoTokenContext.PLAYER,
+            PoTokenContext.SUBS,
+        )
+        _GETPOT_TIMEOUT = 20.0
+        _GET_SERVER_VSN_TIMEOUT = 5.0
+
+        def _get_attestation(self, webpage: str | None):
+            if not webpage:
+                return None
+            raw_cd = (
+                traverse_obj(
+                    self.ie._search_regex(
+                        r'''(?sx)window\s*\.\s*ytAtN\s*\(\s*(?P<js>\{.+?}\s*)\s*\)\s*;''',
+                        webpage,
+                        'ytAtN challenge',
+                        default=None,
+                    ),
+                    ({js_to_json}, {json.loads}, 'R'),
+                )
+                or traverse_obj(
+                    self.ie._search_regex(
+                        r'''(?sx)window\.ytAtR\s*=\s*(?P<raw_cd>(?P<q>['"])(?:\\.|(?!(?P=q)).)*(?P=q))\s*;''',
+                        webpage,
+                        'ytAtR challenge',
+                        default=None,
+                    ),
+                    ({js_to_json}, {json.loads}),
+                )
+            )
+            if att_txt := traverse_obj(raw_cd, ({json.loads}, 'bgChallenge')):
+                return att_txt
+            return None
+
+    @register_provider
+    class OmniBgUtilHTTPPTP(OmniBgUtilPTPBase):
+        PROVIDER_NAME = 'omnibgutil:http'
+        DEFAULT_BASE_URL = 'http://127.0.0.1:4416'
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._last_server_check = 0
+            self._server_available = True
+
+        def _check_server_availability(self):
+            if self._last_server_check + 30 > time.time() and self._server_available:
+                return True
+            ensure_bgutil_pot_server()
+            try:
+                response = json.load(
+                    self._request_webpage(
+                        YdlRequest(
+                            f'{self.DEFAULT_BASE_URL}/ping',
+                            extensions={'timeout': self._GET_SERVER_VSN_TIMEOUT},
+                            proxies={'all': None},
+                        ),
+                        note=False,
+                    )
+                )
+                self._server_available = bool(response)
+            except Exception:
+                self._server_available = False
+            self._last_server_check = time.time()
+            return self._server_available
+
+        def is_available(self):
+            return self._server_available or (self._last_server_check + 30 < time.time())
+
+        def _real_request_pot(self, request: PoTokenRequest) -> PoTokenResponse:
+            if not self._check_server_availability():
+                raise PoTokenProviderRejectedRequest(f'{self.PROVIDER_NAME} server is not available')
+
+            challenge = self._get_attestation(request.video_webpage)
+            disable_innertube = bool(not challenge and request.internal_client_name == 'web_music')
+
+            try:
+                response = self._request_webpage(
+                    request=YdlRequest(
+                        f'{self.DEFAULT_BASE_URL}/get_pot',
+                        data=json.dumps({
+                            'bypass_cache': request.bypass_cache,
+                            'challenge': challenge,
+                            'content_binding': get_webpo_content_binding(request)[0],
+                            'disable_innertube': disable_innertube,
+                            'disable_tls_verification': not request.request_verify_tls,
+                            'proxy': request.request_proxy,
+                            'innertube_context': request.innertube_context,
+                            'source_address': request.request_source_address,
+                        }).encode(),
+                        headers={'Content-Type': 'application/json'},
+                        extensions={'timeout': self._GETPOT_TIMEOUT},
+                        proxies={'all': None},
+                    ),
+                    note=f'Generating {request.context.value} PO Token for {request.internal_client_name} via bgutil HTTP server',
+                )
+                response_json = json.load(response)
+            except Exception as e:
+                raise PoTokenProviderError(f'Error calling bgutil /get_pot: {e!r}') from e
+
+            if error_msg := response_json.get('error'):
+                raise PoTokenProviderError(error_msg)
+            if 'poToken' not in response_json:
+                raise PoTokenProviderError(f'Server did not respond with poToken: {response_json}')
+
+            return PoTokenResponse(po_token=response_json['poToken'])
+
+    @register_preference(OmniBgUtilHTTPPTP)
+    def omni_bgutil_http_preference(provider, request):
+        return 150
+
+    @register_provider
+    class OmniBgUtilCliPTP(OmniBgUtilPTPBase):
+        PROVIDER_NAME = 'omnibgutil:cli'
+
+        def _get_cli_bin(self) -> Optional[str]:
+            return find_bgutil_binary()
+
+        def is_available(self):
+            return self._get_cli_bin() is not None
+
+        def _real_request_pot(self, request: PoTokenRequest) -> PoTokenResponse:
+            exe = self._get_cli_bin()
+            if not exe:
+                raise PoTokenProviderRejectedRequest('bgutil-pot binary not found')
+            cmd = [exe, '-c', get_webpo_content_binding(request)[0]]
+            if request.request_proxy:
+                cmd.extend(['-p', request.request_proxy])
+            if request.bypass_cache:
+                cmd.append('--bypass-cache')
+            try:
+                stdout, stderr, returncode = YdlPopen.run(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=self._GETPOT_TIMEOUT,
+                )
+            except Exception as e:
+                raise PoTokenProviderError(f'bgutil-pot CLI execution failed: {e!r}') from e
+            if returncode != 0 or not stdout.strip():
+                raise PoTokenProviderError(f'bgutil-pot CLI exited {returncode}: {stderr}')
+            try:
+                data = json.loads(stdout.strip().splitlines()[-1])
+            except Exception as e:
+                raise PoTokenProviderError(f'Invalid JSON from bgutil-pot CLI: {e!r}') from e
+            if 'poToken' not in data:
+                raise PoTokenProviderError('No poToken in bgutil-pot CLI output')
+            return PoTokenResponse(po_token=data['poToken'])
+
+    @register_preference(OmniBgUtilCliPTP)
+    def omni_bgutil_cli_preference(provider, request):
+        return 140
+
+except Exception as _pot_reg_err:
+    print(f"Warning: Could not register in-process PO-Token provider: {_pot_reg_err}")
+
+
+_BGUTIL_PROCESS: Optional[subprocess.Popen] = None
+
+
+def find_bgutil_binary() -> Optional[str]:
+    """Finds or downloads the bgutil-pot binary on Linux (Railway)."""
+    for candidate in (
+        shutil.which("bgutil-pot"),
+        "/usr/local/bin/bgutil-pot",
+        "/tmp/bgutil-pot",
+    ):
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+
+    if sys.platform.startswith("linux"):
+        target = "/tmp/bgutil-pot"
+        try:
+            url = "https://github.com/jim60105/bgutil-ytdlp-pot-provider-rs/releases/latest/download/bgutil-pot-linux-x86_64"
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp, open(target, "wb") as f:
+                shutil.copyfileobj(resp, f)
+            os.chmod(target, 0o755)
+            if os.path.getsize(target) > 100_000:
+                return target
+        except Exception as e:
+            print(f"Warning: Auto-download of bgutil-pot failed: {e}")
+    return None
+
+
+def is_bgutil_http_up() -> bool:
+    """Checks if bgutil-pot HTTP server on 127.0.0.1:4416 is responding."""
+    try:
+        with socket.create_connection(("127.0.0.1", 4416), timeout=0.4):
+            return True
+    except Exception:
+        return False
+
+
+def ensure_bgutil_pot_server() -> bool:
+    """Ensures bgutil-pot server is listening on 127.0.0.1:4416."""
+    global _BGUTIL_PROCESS
+    if is_bgutil_http_up():
+        return True
+
+    exe = find_bgutil_binary()
+    if not exe:
+        return False
+
+    try:
+        _BGUTIL_PROCESS = subprocess.Popen(
+            [exe, "server", "--host", "127.0.0.1", "--port", "4416"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for _ in range(12):
+            time.sleep(0.2)
+            if is_bgutil_http_up():
+                return True
+    except Exception as e:
+        print(f"Warning: Could not start bgutil-pot server: {e}")
+    return is_bgutil_http_up()
+
+
+# Start PO-Token server on module load if on Linux
+if sys.platform.startswith("linux"):
+    ensure_bgutil_pot_server()
+
 
 app = FastAPI(title="OmniSave Universal Video Downloader API")
 
@@ -145,23 +420,39 @@ def is_youtube_url(url: str) -> bool:
     return "youtube.com" in u or "youtu.be" in u
 
 
+def has_playable_media(info: Optional[dict]) -> bool:
+    """
+    Verifies that the extracted info dictionary contains at least one real playable
+    video or audio stream, rejecting storyboard-only (sb0..sb3 / mhtml) responses.
+    """
+    if not info:
+        return False
+    formats = info.get("formats") or []
+    for f in formats:
+        fmt_id = str(f.get("format_id", ""))
+        ext = str(f.get("ext", "")).lower()
+        if ext == "mhtml" or fmt_id.startswith("sb"):
+            continue
+        vcodec = f.get("vcodec")
+        acodec = f.get("acodec")
+        if (vcodec and vcodec != "none") or (acodec and acodec != "none"):
+            return True
+    if info.get("url") and str(info.get("ext", "")).lower() != "mhtml":
+        return True
+    return False
+
+
 def get_base_ydl_opts(use_impersonate: bool = True, for_download: bool = False):
-    """Helper to return base yt-dlp options with Node.js runtime and optional Chrome impersonation"""
+    """Helper to return base yt-dlp options with Node.js runtime, plugins enabled, and Chrome impersonation."""
     opts = {
         'quiet': True,
         'no_warnings': True,
         'noplaylist': True,
         'geo_bypass': True,
-        'plugin_dirs': [],
+        'ignore_no_formats_error': False,
         # Enable Node.js runtime explicitly so yt-dlp solves YouTube JS/n-challenges on Railway
         'js_runtimes': {'node': {}},
     }
-    if not for_download:
-        opts['format'] = 'all/best'
-        opts['ignore_no_formats_error'] = True
-    else:
-        # Crucial: when downloading, do NOT ignore format errors so yt-dlp doesn't attempt downloading empty streams
-        opts['ignore_no_formats_error'] = False
 
     if use_impersonate:
         try:
@@ -175,63 +466,71 @@ def get_base_ydl_opts(use_impersonate: bool = True, for_download: bool = False):
 def build_youtube_strategy_list() -> list[dict]:
     """
     Builds ordered multi-layer fallback configurations for YouTube extraction on datacenter IPs (Railway).
-    When cookies are provided: prioritizes real authenticated desktop browser sessions with Chrome impersonation.
-    When cookies are absent: uses TV/Embedded clients with webpage-skip to bypass bot checks.
+    1. If user cookies exist, tries authenticated session with PO-Token support first.
+    2. Always includes cookie-less PO-Token strategies (webpage_skip=['player_response'] + fetch_pot=['always'])
+       so that even without cookies (or if cookies expire/rotate), bgutil-pot generates valid PLAYER & GVS
+       PO-Tokens to bypass 'Sign in to confirm you're not a bot' on Railway.
     """
     strategies = []
     cookie_path = get_active_cookiefile()
 
-    # Strategy 1 (If cookies exist): Standard Web client with Cookies & Chrome TLS Impersonation
-    # This uses the real desktop session exported by the user with full 1080p, 720p, 480p streams!
+    # Tier 1: Authenticated Cookies + PO-Token strategies (if cookies are configured)
     if cookie_path:
         strategies.append({
+            'name': 'cookies_web_pot',
             'use_impersonate': True,
-            'cookiefile': cookie_path,
-        })
-        strategies.append({
-            'use_impersonate': False,
             'cookiefile': cookie_path,
             'extractor_args': {
                 'youtube': {
-                    'player_client': ['web', 'web_embedded', 'tv_samsung'],
+                    'webpage_skip': ['player_response'],
+                    'fetch_pot': ['always'],
+                    'player_client': ['tv_samsung', 'web', 'mweb', 'web_embedded'],
                 }
             }
         })
+        strategies.append({
+            'name': 'cookies_standard',
+            'use_impersonate': True,
+            'cookiefile': cookie_path,
+        })
 
-    # Strategy 2: TV Samsung + Web Embedded without webpage (Bypasses datacenter bot check when anonymous)
-    strat_tv = {
-        'use_impersonate': False,
-        'extractor_args': {
-            'youtube': {
-                'player_skip': ['webpage'],
-                'player_client': ['tv_samsung', 'web_embedded'],
-            }
-        }
-    }
-    if cookie_path:
-        strat_tv['cookiefile'] = cookie_path
-    strategies.append(strat_tv)
-
-    # Strategy 3: MWeb + Web Embedded + TV Samsung
-    strat_mweb = {
-        'use_impersonate': False,
-        'extractor_args': {
-            'youtube': {
-                'player_skip': ['webpage'],
-                'player_client': ['mweb', 'web_embedded', 'tv_samsung'],
-            }
-        }
-    }
-    if cookie_path:
-        strat_mweb['cookiefile'] = cookie_path
-    strategies.append(strat_mweb)
-
-    # Strategy 4: Fallback with Chrome TLS impersonation
+    # Tier 2: Anonymous PO-Token Datacenter Bypass (tv_samsung + mweb + web + web_embedded with PLAYER & GVS PO-Tokens)
+    # webpage_skip=['player_response'] keeps the webpage (for visitor_data & bgChallenge) while skipping
+    # the unauthenticated initial player response, and fetch_pot=['always'] attaches a PLAYER PO-Token!
     strategies.append({
+        'name': 'pot_tv_mweb_web_always',
         'use_impersonate': True,
         'extractor_args': {
             'youtube': {
-                'player_client': ['tv_samsung', 'web_embedded'],
+                'webpage_skip': ['player_response'],
+                'fetch_pot': ['always'],
+                'player_client': ['tv_samsung', 'mweb', 'web', 'web_embedded'],
+            }
+        }
+    })
+
+    # Tier 3: Anonymous PO-Token with TV / Web Embedded + fetch_pot=always
+    strategies.append({
+        'name': 'pot_tv_embedded_always',
+        'use_impersonate': False,
+        'extractor_args': {
+            'youtube': {
+                'webpage_skip': ['player_response'],
+                'fetch_pot': ['always'],
+                'player_client': ['tv_samsung', 'web_embedded', 'tv_simply', 'mweb'],
+            }
+        }
+    })
+
+    # Tier 4: Webpage-skip with PO-Token always (generates Innertube PO-Token directly)
+    strategies.append({
+        'name': 'pot_no_webpage',
+        'use_impersonate': False,
+        'extractor_args': {
+            'youtube': {
+                'player_skip': ['webpage'],
+                'fetch_pot': ['always'],
+                'player_client': ['mweb', 'tv_simply', 'web_embedded', 'tv_samsung'],
             }
         }
     })
@@ -242,12 +541,15 @@ def build_youtube_strategy_list() -> list[dict]:
 def extract_info_with_fallback(url: str, download: bool = False, extra_opts: Optional[dict] = None):
     """
     Multi-strategy extraction:
-    - For YouTube: cycles through authenticated (if cookies exist), webpage-skip TV/Embedded, multi-client, and PO-Token strategies with Node.js runtime enabled.
+    - For YouTube: ensures bgutil-pot server is running and cycles through PO-Token and cookie strategies,
+      only accepting a strategy if it yields real playable video/audio streams (not storyboards).
     - For TikTok/Instagram/Facebook: tries Chrome TLS impersonation first, then standard extraction.
     """
     last_error = None
 
     if is_youtube_url(url):
+        if sys.platform.startswith("linux"):
+            ensure_bgutil_pot_server()
         strategies = build_youtube_strategy_list()
         for strat in strategies:
             ydl_opts = get_base_ydl_opts(use_impersonate=strat.get('use_impersonate', False), for_download=download)
@@ -262,10 +564,10 @@ def extract_info_with_fallback(url: str, download: bool = False, extra_opts: Opt
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(url, download=download)
-                    if info and (info.get('formats') or info.get('url')):
+                    if has_playable_media(info):
                         return info, ydl
                     else:
-                        last_error = Exception("Yeh video YouTube par unavailable ya delete ho chuki hai.")
+                        last_error = Exception("No playable video formats returned by strategy.")
             except Exception as e:
                 last_error = e
                 continue
@@ -354,33 +656,56 @@ def clear_youtube_cookies():
 
 
 @app.get("/api/debug")
-def debug_extraction(url: str = Query("https://youtu.be/k_mx4THsQik")):
+def debug_extraction(url: str = Query("https://youtu.be/38tbtivKIyE")):
     import traceback
+    from yt_dlp.extractor.youtube.pot._registry import _pot_providers
+
+    ensure_bgutil_pot_server()
+    ping_resp = None
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:4416/ping", timeout=2) as r:
+            ping_resp = json.loads(r.read().decode())
+    except Exception as e:
+        ping_resp = f"error: {e}"
+
     result = {
         "cookiefile_exists": get_active_cookiefile() is not None,
+        "bgutil_binary": find_bgutil_binary(),
+        "bgutil_http_ping": ping_resp,
+        "pot_providers_registered": list(_pot_providers.value.keys()),
         "strategies_tested": []
     }
     strategies = build_youtube_strategy_list()
     for idx, strat in enumerate(strategies):
-        strat_info = {"index": idx, "config": str(strat)}
+        strat_info = {"index": idx, "name": strat.get("name"), "config": str(strat)}
         opts = get_base_ydl_opts(use_impersonate=strat.get('use_impersonate', False), for_download=False)
-        if 'cookiefile' in strat: opts['cookiefile'] = strat['cookiefile']
-        if 'extractor_args' in strat: opts['extractor_args'] = strat['extractor_args']
+        opts['skip_download'] = True
+        if 'cookiefile' in strat:
+            opts['cookiefile'] = strat['cookiefile']
+        if 'extractor_args' in strat:
+            opts['extractor_args'] = strat['extractor_args']
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
-                strat_info["status"] = "success"
-                strat_info["title"] = info.get("title")
                 formats = info.get("formats", [])
+                playable = [
+                    f for f in formats
+                    if str(f.get("ext", "")).lower() != "mhtml"
+                    and not str(f.get("format_id", "")).startswith("sb")
+                    and ((f.get("vcodec") and f.get("vcodec") != "none") or (f.get("acodec") and f.get("acodec") != "none"))
+                ]
+                strat_info["status"] = "success" if has_playable_media(info) else "storyboard_only"
+                strat_info["title"] = info.get("title")
                 strat_info["formats_count"] = len(formats)
-                strat_info["sample_formats"] = [
+                strat_info["playable_formats_count"] = len(playable)
+                strat_info["sample_playable_formats"] = [
                     {"id": f.get("format_id"), "ext": f.get("ext"), "height": f.get("height"), "vcodec": f.get("vcodec"), "acodec": f.get("acodec")}
-                    for f in formats[:15]
+                    for f in playable[:10]
                 ]
         except Exception as e:
             strat_info["status"] = "error"
             strat_info["error"] = str(e)
-            strat_info["trace"] = traceback.format_exc()
+            strat_info["trace"] = traceback.format_exc()[-600:]
         result["strategies_tested"].append(strat_info)
     return result
 
@@ -421,7 +746,7 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
             vcodec = f.get('vcodec', 'none')
             filesize = f.get('filesize') or f.get('filesize_approx')
 
-            if vcodec == 'none' or not height:
+            if not vcodec or vcodec == 'none' or not height:
                 continue
 
             # Support both horizontal (1920x1080) and vertical (1080x1920) videos
