@@ -145,18 +145,23 @@ def is_youtube_url(url: str) -> bool:
     return "youtube.com" in u or "youtu.be" in u
 
 
-def get_base_ydl_opts(use_impersonate: bool = True):
+def get_base_ydl_opts(use_impersonate: bool = True, for_download: bool = False):
     """Helper to return base yt-dlp options with Node.js runtime and optional Chrome impersonation"""
     opts = {
         'quiet': True,
         'no_warnings': True,
         'noplaylist': True,
         'geo_bypass': True,
-        'format': 'all/best',
-        'ignore_no_formats_error': True,
         # Enable Node.js runtime explicitly so yt-dlp solves YouTube JS/n-challenges on Railway
         'js_runtimes': {'node': {}},
     }
+    if not for_download:
+        opts['format'] = 'all/best'
+        opts['ignore_no_formats_error'] = True
+    else:
+        # Crucial: when downloading, do NOT ignore format errors so yt-dlp doesn't attempt downloading empty streams
+        opts['ignore_no_formats_error'] = False
+
     if use_impersonate:
         try:
             from yt_dlp.networking.impersonate import ImpersonateTarget
@@ -244,7 +249,7 @@ def extract_info_with_fallback(url: str, download: bool = False, extra_opts: Opt
     if is_youtube_url(url):
         strategies = build_youtube_strategy_list()
         for strat in strategies:
-            ydl_opts = get_base_ydl_opts(use_impersonate=strat.get('use_impersonate', False))
+            ydl_opts = get_base_ydl_opts(use_impersonate=strat.get('use_impersonate', False), for_download=download)
             if not download:
                 ydl_opts['skip_download'] = True
             if 'cookiefile' in strat:
@@ -263,7 +268,7 @@ def extract_info_with_fallback(url: str, download: bool = False, extra_opts: Opt
                 continue
     else:
         for use_imp in (True, False):
-            ydl_opts = get_base_ydl_opts(use_impersonate=use_imp)
+            ydl_opts = get_base_ydl_opts(use_impersonate=use_imp, for_download=download)
             if not download:
                 ydl_opts['skip_download'] = True
             if extra_opts:
@@ -401,7 +406,7 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
                 video_formats.append({
                     "quality": quality_label,
                     "ext": "MP4",
-                    "format_id": f.get('format_id') or str(height),
+                    "format_id": str(display_res),
                     "height": display_res,
                     "size": format_bytes(filesize),
                     "note": "Crisp" if display_res >= 720 else "Fast"
@@ -454,6 +459,7 @@ def download_video(
 ):
     """
     Downloads and streams the video or audio file to the user's browser.
+    Uses resilient resolution selectors so no stream format errors occur on datacenter IPs.
     """
     out_template = str(TEMP_DIR / "%(id)s_%(title).50s.%(ext)s")
     extra_opts = {'outtmpl': out_template}
@@ -466,12 +472,32 @@ def download_video(
             'preferredquality': '192',
         }]
     else:
-        if format_id == "best":
-            format_selector = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
-        elif format_id.isdigit():
-            format_selector = f"{format_id}+bestaudio[ext=m4a]/{format_id}+bestaudio/{format_id}/best"
+        # Multi-tier fallback format selector for maximum reliability across YouTube and social platforms
+        if format_id.isdigit():
+            h = int(format_id)
+            format_selector = (
+                f"bestvideo[height<={h}][ext=mp4]+bestaudio[ext=m4a]/"
+                f"bestvideo[height<={h}]+bestaudio/"
+                f"best[height<={h}][ext=mp4]/"
+                f"best[height<={h}]/"
+                f"bestvideo+bestaudio/"
+                f"best"
+            )
+        elif format_id == "best":
+            format_selector = (
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+                "bestvideo+bestaudio/"
+                "best[ext=mp4]/"
+                "best"
+            )
         else:
-            format_selector = f"{format_id}+bestaudio[ext=m4a]/{format_id}+bestaudio/{format_id}/best"
+            format_selector = (
+                f"{format_id}+bestaudio[ext=m4a]/"
+                f"{format_id}+bestaudio/"
+                f"{format_id}/"
+                f"bestvideo+bestaudio/"
+                f"best"
+            )
 
         extra_opts['format'] = format_selector
         extra_opts['merge_output_format'] = 'mp4'
@@ -480,19 +506,27 @@ def download_video(
         info, ydl = extract_info_with_fallback(url, download=True, extra_opts=extra_opts)
         filename = ydl.prepare_filename(info)
 
-        base, _ = os.path.splitext(filename)
+        base, orig_ext = os.path.splitext(filename)
         if type == "audio":
-            final_file = f"{base}.mp3"
-            if not os.path.exists(final_file):
-                final_file = filename
+            cand = f"{base}.mp3"
+            final_file = cand if os.path.exists(cand) else filename
             media_type = "audio/mpeg"
-            download_name = f"{info.get('title', 'audio')[:40]}.mp3"
+            raw_title = info.get('title', 'audio')
+            safe_title = "".join(c for c in raw_title if c.isalnum() or c in (' ', '_', '-')).strip()[:40] or "audio"
+            download_name = f"{safe_title}.mp3"
         else:
-            final_file = f"{base}.mp4"
-            if not os.path.exists(final_file):
-                final_file = filename
-            media_type = "video/mp4"
-            download_name = f"{info.get('title', 'video')[:40]}.mp4"
+            # Check for merged mp4, mkv, webm, or original extension
+            found = None
+            for ext in [".mp4", ".mkv", ".webm", orig_ext]:
+                cand = f"{base}{ext}"
+                if os.path.exists(cand):
+                    found = cand
+                    break
+            final_file = found or filename
+            media_type = "video/mp4" if final_file.endswith(".mp4") else "video/x-matroska" if final_file.endswith(".mkv") else "video/webm"
+            raw_title = info.get('title', 'video')
+            safe_title = "".join(c for c in raw_title if c.isalnum() or c in (' ', '_', '-')).strip()[:40] or "video"
+            download_name = f"{safe_title}{os.path.splitext(final_file)[1]}"
 
         if not os.path.exists(final_file):
             raise HTTPException(status_code=500, detail="Downloaded file could not be prepared.")
