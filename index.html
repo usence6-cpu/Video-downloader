@@ -64,8 +64,16 @@
         <a href="#faq" class="hover:text-white transition">FAQ</a>
       </nav>
 
-      <div class="flex items-center space-x-3">
-        <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+      <div class="flex items-center space-x-2.5">
+        <button
+          onclick="openCookieModal()"
+          class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 transition cursor-pointer"
+          title="Configure YouTube Cookies for Cloud Anti-Bot Bypass"
+        >
+          <span id="cookie-status-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+          <span id="cookie-status-text">YT Cookies Setup</span>
+        </button>
+        <span class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
           <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
           Live Production API
         </span>
@@ -154,9 +162,17 @@
 
     <div id="error-card" class="hidden mb-8 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 flex items-start gap-3">
       <i data-lucide="alert-circle" class="w-5 h-5 flex-shrink-0 mt-0.5"></i>
-      <div>
+      <div class="flex-grow">
         <h4 class="font-semibold text-sm">Download Error</h4>
         <p id="error-msg" class="text-xs text-red-300/90 mt-0.5">Link invalid hai ya video private hai. Bara-e-karam link check karein.</p>
+        <button
+          id="error-cookie-btn"
+          onclick="openCookieModal()"
+          class="hidden mt-3 px-3.5 py-1.5 bg-red-500/20 hover:bg-red-500/30 text-red-200 border border-red-500/40 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+        >
+          <i data-lucide="key" class="w-3.5 h-3.5"></i>
+          YouTube Anti-Bot Cookies Add Karein (1-Minute Fix)
+        </button>
       </div>
     </div>
 
@@ -266,6 +282,58 @@
     </div>
   </main>
 
+  <!-- YouTube Anti-Bot Cookie Setup Modal -->
+  <div id="cookie-modal" class="hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="glassmorphism max-w-lg w-full rounded-2xl p-6 border border-gray-700 shadow-2xl">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-lg font-bold text-white flex items-center gap-2">
+          <i data-lucide="shield-check" class="w-5 h-5 text-emerald-400"></i>
+          YouTube Cloud Anti-Bot Cookies Setup
+        </h3>
+        <button onclick="closeCookieModal()" class="text-gray-400 hover:text-white p-1 rounded-lg">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <p class="text-xs text-gray-300 leading-relaxed mb-3">
+        Agar Railway ke cloud IP par YouTube <b>"Sign in to confirm you're not a bot"</b> dikhaye, to apni YouTube cookies yahan paste kar dein (Netscape <code>cookies.txt</code>, <b>Cookie-Editor JSON</b>, ya raw Cookie header):
+      </p>
+      <ol class="text-xs text-gray-400 list-decimal list-inside space-y-1 mb-4">
+        <li>Chrome mn <b>"Get cookies.txt LOCALLY"</b> ya <b>"Cookie-Editor"</b> extension install karein.</li>
+        <li><b>youtube.com</b> open kar ke extension se cookies <b>Export / Copy</b> karein.</li>
+        <li>Niche box mn paste kar ke <b>Save Cookies</b> par click karein.</li>
+      </ol>
+      <textarea
+        id="cookie-textarea"
+        rows="6"
+        placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;... (ya JSON / Cookie header paste karein)"
+        class="w-full bg-dark-900/90 text-gray-200 font-mono text-xs p-3 rounded-xl border border-gray-700 focus:border-blue-500 focus:outline-none"
+      ></textarea>
+      <div id="cookie-save-msg" class="hidden"></div>
+      <div class="flex items-center justify-between mt-4 pt-2 border-t border-gray-800">
+        <button
+          onclick="clearCookies()"
+          class="px-3 py-2 text-xs font-medium text-red-400 hover:text-red-300 transition cursor-pointer"
+        >
+          Clear Saved Cookies
+        </button>
+        <div class="flex items-center gap-2">
+          <button
+            onclick="closeCookieModal()"
+            class="px-4 py-2 text-xs font-semibold text-gray-300 hover:text-white bg-gray-800 rounded-lg transition cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            onclick="saveCookies()"
+            class="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg shadow-lg shadow-blue-600/30 transition cursor-pointer"
+          >
+            Save Cookies
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <footer class="w-full border-t border-gray-800/80 py-8 bg-dark-900 text-center text-xs text-gray-500">
     <div class="max-w-6xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-4">
       <p>&copy; 2026 OmniSave Downloader. All rights reserved.</p>
@@ -283,6 +351,7 @@ let currentVideoData = null;
 
 document.addEventListener('DOMContentLoaded', () => {
   lucide.createIcons();
+  checkCookiesStatus();
 
   const urlInput = document.getElementById('video-url');
   const clearBtn = document.getElementById('clear-btn');
@@ -297,6 +366,91 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 });
+
+async function checkCookiesStatus() {
+  try {
+    const res = await fetch(`${API_BASE}/api/cookies/status`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const badge = document.getElementById('cookie-status-text');
+    const dot = document.getElementById('cookie-status-dot');
+    if (badge && dot) {
+      if (data.configured) {
+        badge.innerText = 'YT Cookies Active';
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+      } else {
+        badge.innerText = 'YT Cookies Setup';
+        dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+      }
+    }
+  } catch (e) {
+    // ignore status check error
+  }
+}
+
+function openCookieModal() {
+  const modal = document.getElementById('cookie-modal');
+  if (modal) {
+    modal.classList.remove('hidden');
+    lucide.createIcons();
+  }
+}
+
+function closeCookieModal() {
+  const modal = document.getElementById('cookie-modal');
+  if (modal) {
+    modal.classList.add('hidden');
+  }
+}
+
+async function saveCookies() {
+  const input = document.getElementById('cookie-textarea');
+  const msgBox = document.getElementById('cookie-save-msg');
+  if (!input || !input.value.trim()) {
+    alert('Bara-e-karam YouTube cookies paste karein.');
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/cookies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cookies: input.value.trim() })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || 'Cookies save nahi ho sakein.');
+    }
+    if (msgBox) {
+      msgBox.className = 'text-xs text-emerald-400 font-medium mt-2';
+      msgBox.innerText = data.message || 'Cookies saved!';
+      msgBox.classList.remove('hidden');
+    }
+    await checkCookiesStatus();
+    setTimeout(() => {
+      closeCookieModal();
+      const urlInput = document.getElementById('video-url');
+      if (urlInput && urlInput.value.trim()) {
+        fetchVideoInfo();
+      }
+    }, 900);
+  } catch (err) {
+    if (msgBox) {
+      msgBox.className = 'text-xs text-red-400 font-medium mt-2';
+      msgBox.innerText = err.message;
+      msgBox.classList.remove('hidden');
+    }
+  }
+}
+
+async function clearCookies() {
+  try {
+    await fetch(`${API_BASE}/api/cookies`, { method: 'DELETE' });
+    const input = document.getElementById('cookie-textarea');
+    if (input) input.value = '';
+    await checkCookiesStatus();
+    closeCookieModal();
+  } catch (e) {}
+}
 
 async function pasteClipboard() {
   try {
@@ -509,7 +663,16 @@ function downloadMedia(encodedUrl, formatId, type, btnElement) {
 
 function showError(msg) {
   const errorCard = document.getElementById('error-card');
-  document.getElementById('error-msg').innerText = msg;
+  const errorMsg = document.getElementById('error-msg');
+  const cookieFixBtn = document.getElementById('error-cookie-btn');
+  errorMsg.innerText = msg;
+  if (cookieFixBtn) {
+    if (msg.toLowerCase().includes('bot') || msg.toLowerCase().includes('cookies') || msg.toLowerCase().includes('sign in')) {
+      cookieFixBtn.classList.remove('hidden');
+    } else {
+      cookieFixBtn.classList.add('hidden');
+    }
+  }
   errorCard.classList.remove('hidden');
   errorCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }

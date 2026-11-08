@@ -7,6 +7,7 @@ let currentVideoData = null;
 
 document.addEventListener('DOMContentLoaded', () => {
   lucide.createIcons();
+  checkCookiesStatus();
 
   const urlInput = document.getElementById('video-url');
   const clearBtn = document.getElementById('clear-btn');
@@ -21,6 +22,91 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 });
+
+async function checkCookiesStatus() {
+  try {
+    const res = await fetch(`${API_BASE}/api/cookies/status`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const badge = document.getElementById('cookie-status-text');
+    const dot = document.getElementById('cookie-status-dot');
+    if (badge && dot) {
+      if (data.configured) {
+        badge.innerText = 'YT Cookies Active';
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+      } else {
+        badge.innerText = 'YT Cookies Setup';
+        dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+      }
+    }
+  } catch (e) {
+    // ignore status check error
+  }
+}
+
+function openCookieModal() {
+  const modal = document.getElementById('cookie-modal');
+  if (modal) {
+    modal.classList.remove('hidden');
+    lucide.createIcons();
+  }
+}
+
+function closeCookieModal() {
+  const modal = document.getElementById('cookie-modal');
+  if (modal) {
+    modal.classList.add('hidden');
+  }
+}
+
+async function saveCookies() {
+  const input = document.getElementById('cookie-textarea');
+  const msgBox = document.getElementById('cookie-save-msg');
+  if (!input || !input.value.trim()) {
+    alert('Bara-e-karam YouTube cookies paste karein.');
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/cookies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cookies: input.value.trim() })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || 'Cookies save nahi ho sakein.');
+    }
+    if (msgBox) {
+      msgBox.className = 'text-xs text-emerald-400 font-medium mt-2';
+      msgBox.innerText = data.message || 'Cookies saved!';
+      msgBox.classList.remove('hidden');
+    }
+    await checkCookiesStatus();
+    setTimeout(() => {
+      closeCookieModal();
+      const urlInput = document.getElementById('video-url');
+      if (urlInput && urlInput.value.trim()) {
+        fetchVideoInfo();
+      }
+    }, 900);
+  } catch (err) {
+    if (msgBox) {
+      msgBox.className = 'text-xs text-red-400 font-medium mt-2';
+      msgBox.innerText = err.message;
+      msgBox.classList.remove('hidden');
+    }
+  }
+}
+
+async function clearCookies() {
+  try {
+    await fetch(`${API_BASE}/api/cookies`, { method: 'DELETE' });
+    const input = document.getElementById('cookie-textarea');
+    if (input) input.value = '';
+    await checkCookiesStatus();
+    closeCookieModal();
+  } catch (e) {}
+}
 
 async function pasteClipboard() {
   try {
@@ -233,7 +319,16 @@ function downloadMedia(encodedUrl, formatId, type, btnElement) {
 
 function showError(msg) {
   const errorCard = document.getElementById('error-card');
-  document.getElementById('error-msg').innerText = msg;
+  const errorMsg = document.getElementById('error-msg');
+  const cookieFixBtn = document.getElementById('error-cookie-btn');
+  errorMsg.innerText = msg;
+  if (cookieFixBtn) {
+    if (msg.toLowerCase().includes('bot') || msg.toLowerCase().includes('cookies') || msg.toLowerCase().includes('sign in')) {
+      cookieFixBtn.classList.remove('hidden');
+    } else {
+      cookieFixBtn.classList.add('hidden');
+    }
+  }
   errorCard.classList.remove('hidden');
   errorCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }

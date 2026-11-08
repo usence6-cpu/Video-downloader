@@ -1,3 +1,5 @@
+import base64
+import json
 import os
 import shutil
 import tempfile
@@ -6,6 +8,7 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException, Query, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
+from pydantic import BaseModel
 import yt_dlp
 
 # Automatically add static ffmpeg to PATH if installed
@@ -28,6 +31,7 @@ app.add_middleware(
 
 TEMP_DIR = Path(tempfile.gettempdir()) / "omnisave_downloads"
 TEMP_DIR.mkdir(parents=True, exist_ok=True)
+COOKIES_FILE = TEMP_DIR / "youtube_cookies.txt"
 
 NO_CACHE_HEADERS = {
     "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
@@ -36,12 +40,116 @@ NO_CACHE_HEADERS = {
 }
 
 
+class CookiePayload(BaseModel):
+    cookies: str
+
+
+def normalize_to_netscape_cookies(raw: str) -> str:
+    """
+    Converts Netscape cookies.txt, JSON Cookie-Editor export, or raw Cookie header string
+    into a valid Netscape HTTP Cookie File for yt-dlp.
+    """
+    text = raw.strip()
+    if not text:
+        return ""
+
+    # Check if base64 encoded
+    if "\n" not in text and " " not in text and ";" not in text and len(text) > 40:
+        try:
+            decoded = base64.b64decode(text).decode("utf-8", errors="ignore").strip()
+            if decoded and ("youtube" in decoded or "Netscape" in decoded or ";" in decoded or "[" in decoded):
+                text = decoded
+        except Exception:
+            pass
+
+    # Case 1: Already Netscape format
+    if "# Netscape HTTP Cookie File" in text or "# HTTP Cookie File" in text or "\tTRUE\t" in text or "\tFALSE\t" in text:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        out = ["# Netscape HTTP Cookie File"]
+        for line in lines:
+            if line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) >= 7:
+                out.append("\t".join(parts[:7]))
+        return "\n".join(out) + "\n"
+
+    # Case 2: JSON array from Cookie-Editor / EditThisCookie Chrome extensions
+    if text.startswith("[") and text.endswith("]"):
+        try:
+            items = json.loads(text)
+            if isinstance(items, list):
+                out = ["# Netscape HTTP Cookie File"]
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    name = str(item.get("name", "")).strip()
+                    value = str(item.get("value", "")).strip()
+                    if not name:
+                        continue
+                    domain = str(item.get("domain", ".youtube.com")).strip() or ".youtube.com"
+                    include_sub = "TRUE" if domain.startswith(".") else "FALSE"
+                    path = str(item.get("path", "/")).strip() or "/"
+                    secure = "TRUE" if item.get("secure", True) else "FALSE"
+                    exp = int(item.get("expirationDate") or 2147483647)
+                    out.append(f"{domain}\t{include_sub}\t{path}\t{secure}\t{exp}\t{name}\t{value}")
+                if len(out) > 1:
+                    return "\n".join(out) + "\n"
+        except Exception:
+            pass
+
+    # Case 3: Raw Cookie header string (e.g., "VISITOR_INFO1_LIVE=xyz; PREF=abc; __Secure-1PSID=...")
+    out = ["# Netscape HTTP Cookie File"]
+    pairs = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.lower().startswith("cookie:"):
+            line = line[7:].strip()
+        for segment in line.split(";"):
+            if "=" in segment:
+                k, v = segment.split("=", 1)
+                k, v = k.strip(), v.strip()
+                if k:
+                    pairs.append((k, v))
+
+    for k, v in pairs:
+        for dom in (".youtube.com", ".google.com"):
+            out.append(f"{dom}\tTRUE\t/\tTRUE\t2147483647\t{k}\t{v}")
+
+    return "\n".join(out) + "\n" if len(out) > 1 else ""
+
+
+def get_active_cookiefile() -> Optional[str]:
+    """Returns path to valid Netscape cookies file if configured via UI or YOUTUBE_COOKIES env var."""
+    if COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 35:
+        return str(COOKIES_FILE)
+
+    env_cookies = os.environ.get("YOUTUBE_COOKIES", "").strip()
+    if env_cookies:
+        normalized = normalize_to_netscape_cookies(env_cookies)
+        if normalized:
+            try:
+                COOKIES_FILE.write_text(normalized, encoding="utf-8")
+                return str(COOKIES_FILE)
+            except Exception:
+                pass
+    return None
+
+
+def is_youtube_url(url: str) -> bool:
+    u = url.lower()
+    return "youtube.com" in u or "youtu.be" in u
+
+
 def get_base_ydl_opts(use_impersonate: bool = True):
-    """Helper to return base yt-dlp options with safe anti-bot impersonation"""
+    """Helper to return base yt-dlp options with Node.js runtime and optional Chrome impersonation"""
     opts = {
         'quiet': True,
         'no_warnings': True,
         'noplaylist': True,
+        'geo_bypass': True,
+        # Enable Node.js runtime explicitly so yt-dlp solves YouTube JS/n-challenges on Railway
+        'js_runtimes': {'node': {}},
     }
     if use_impersonate:
         try:
@@ -52,26 +160,107 @@ def get_base_ydl_opts(use_impersonate: bool = True):
     return opts
 
 
+def build_youtube_strategy_list() -> list[dict]:
+    """
+    Builds ordered multi-layer fallback configurations for YouTube extraction on datacenter IPs (Railway).
+    """
+    strategies = []
+    cookie_path = get_active_cookiefile()
+
+    # If user configured cookies, try authenticated extraction first
+    if cookie_path:
+        strategies.append({
+            'use_impersonate': False,
+            'cookiefile': cookie_path,
+            'extractor_args': {
+                'youtube': {
+                    'player_client': ['web_embedded', 'tv_samsung', 'mweb', 'web'],
+                }
+            }
+        })
+        strategies.append({
+            'use_impersonate': False,
+            'cookiefile': cookie_path,
+        })
+
+    # Unauthenticated Strategy 1: Skip desktop webpage (avoids tainted datacenter visitorData) + TV/Embedded/VisionOS clients
+    strategies.append({
+        'use_impersonate': False,
+        'extractor_args': {
+            'youtube': {
+                'player_skip': ['webpage'],
+                'player_client': ['tv_samsung', 'tv', 'tv_downgraded', 'web_embedded', 'visionos'],
+            }
+        }
+    })
+
+    # Unauthenticated Strategy 2: Embedded + Mobile Web + iOS + Android VR + TV Samsung
+    strategies.append({
+        'use_impersonate': False,
+        'extractor_args': {
+            'youtube': {
+                'player_client': ['web_embedded', 'tv_samsung', 'mweb', 'ios', 'android_vr', 'visionos'],
+            }
+        }
+    })
+
+    # Unauthenticated Strategy 3: Default clients with Node JS runtime & bgutil PO-Token provider
+    strategies.append({
+        'use_impersonate': False,
+    })
+
+    # Unauthenticated Strategy 4: Chrome TLS impersonation fallback
+    strategies.append({
+        'use_impersonate': True,
+    })
+
+    return strategies
+
+
 def extract_info_with_fallback(url: str, download: bool = False, extra_opts: Optional[dict] = None):
     """
-    Attempts extraction with Chrome impersonation first, and falls back to standard
-    extraction if impersonation target is unavailable or fails.
+    Multi-strategy extraction:
+    - For YouTube: cycles through authenticated (if cookies exist), webpage-skip TV/Embedded, multi-client, and PO-Token strategies with Node.js runtime enabled.
+    - For TikTok/Instagram/Facebook: tries Chrome TLS impersonation first, then standard extraction.
     """
     last_error = None
-    for use_imp in (True, False):
-        ydl_opts = get_base_ydl_opts(use_impersonate=use_imp)
-        if not download:
-            ydl_opts['skip_download'] = True
-        if extra_opts:
-            ydl_opts.update(extra_opts)
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=download)
-                if info:
-                    return info, ydl
-        except Exception as e:
-            last_error = e
-            continue
+
+    if is_youtube_url(url):
+        strategies = build_youtube_strategy_list()
+        for strat in strategies:
+            ydl_opts = get_base_ydl_opts(use_impersonate=strat.get('use_impersonate', False))
+            if not download:
+                ydl_opts['skip_download'] = True
+            if 'cookiefile' in strat:
+                ydl_opts['cookiefile'] = strat['cookiefile']
+            if 'extractor_args' in strat:
+                ydl_opts['extractor_args'] = strat['extractor_args']
+            if extra_opts:
+                ydl_opts.update(extra_opts)
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=download)
+                    if info and (info.get('formats') or info.get('url')):
+                        return info, ydl
+            except Exception as e:
+                last_error = e
+                continue
+    else:
+        for use_imp in (True, False):
+            ydl_opts = get_base_ydl_opts(use_impersonate=use_imp)
+            if not download:
+                ydl_opts['skip_download'] = True
+            if extra_opts:
+                ydl_opts.update(extra_opts)
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=download)
+                    if info:
+                        return info, ydl
+            except Exception as e:
+                last_error = e
+                continue
+
     raise last_error or Exception("Video could not be extracted.")
 
 
@@ -93,6 +282,41 @@ def format_bytes(bytes_num: Optional[int]) -> str:
             return f"{bytes_num:.1f} {unit}"
         bytes_num /= 1024.0
     return f"{bytes_num:.1f} GB"
+
+
+@app.get("/api/cookies/status")
+def get_cookies_status():
+    """Returns whether YouTube authentication cookies are currently active on the server."""
+    cookie_path = get_active_cookiefile()
+    if cookie_path and os.path.exists(cookie_path):
+        return {"configured": True, "size": os.path.getsize(cookie_path)}
+    return {"configured": False, "size": 0}
+
+
+@app.post("/api/cookies")
+def save_youtube_cookies(payload: CookiePayload):
+    """Saves Netscape, JSON, or Cookie-header YouTube cookies to bypass datacenter bot checks."""
+    normalized = normalize_to_netscape_cookies(payload.cookies)
+    if not normalized or len(normalized.splitlines()) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid cookies format. Paste Netscape cookies.txt, JSON from Cookie-Editor, or raw Cookie header."
+        )
+    COOKIES_FILE.write_text(normalized, encoding="utf-8")
+    return {
+        "status": "ok",
+        "configured": True,
+        "lines": len(normalized.splitlines()) - 1,
+        "message": "YouTube cookies successfully saved! Ab har YouTube video bina bot-error ke download hogi."
+    }
+
+
+@app.delete("/api/cookies")
+def clear_youtube_cookies():
+    """Deletes stored YouTube cookies."""
+    if COOKIES_FILE.exists():
+        COOKIES_FILE.unlink()
+    return {"status": "cleared", "configured": False}
 
 
 @app.get("/api/info")
@@ -259,7 +483,7 @@ def download_video(
         raise HTTPException(status_code=500, detail=f"Download failed: {str(e) or repr(e)}")
 
 
-# Embedded Production Frontend JavaScript (No Demo Mode, Direct Live Railway Calls)
+# Embedded Production Frontend JavaScript (No Demo Mode, Direct Live Railway Calls + YouTube Cookie Setup)
 JS_CODE = """// OmniSave Production Frontend Logic (Live Railway Connected)
 const API_BASE = window.location.origin.includes('http')
   ? window.location.origin
@@ -269,6 +493,7 @@ let currentVideoData = null;
 
 document.addEventListener('DOMContentLoaded', () => {
   lucide.createIcons();
+  checkCookiesStatus();
 
   const urlInput = document.getElementById('video-url');
   const clearBtn = document.getElementById('clear-btn');
@@ -283,6 +508,91 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 });
+
+async function checkCookiesStatus() {
+  try {
+    const res = await fetch(`${API_BASE}/api/cookies/status`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const badge = document.getElementById('cookie-status-text');
+    const dot = document.getElementById('cookie-status-dot');
+    if (badge && dot) {
+      if (data.configured) {
+        badge.innerText = 'YT Cookies Active';
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+      } else {
+        badge.innerText = 'YT Cookies Setup';
+        dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+      }
+    }
+  } catch (e) {
+    // ignore status check error
+  }
+}
+
+function openCookieModal() {
+  const modal = document.getElementById('cookie-modal');
+  if (modal) {
+    modal.classList.remove('hidden');
+    lucide.createIcons();
+  }
+}
+
+function closeCookieModal() {
+  const modal = document.getElementById('cookie-modal');
+  if (modal) {
+    modal.classList.add('hidden');
+  }
+}
+
+async function saveCookies() {
+  const input = document.getElementById('cookie-textarea');
+  const msgBox = document.getElementById('cookie-save-msg');
+  if (!input || !input.value.trim()) {
+    alert('Bara-e-karam YouTube cookies paste karein.');
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/cookies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cookies: input.value.trim() })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || 'Cookies save nahi ho sakein.');
+    }
+    if (msgBox) {
+      msgBox.className = 'text-xs text-emerald-400 font-medium mt-2';
+      msgBox.innerText = data.message || 'Cookies saved!';
+      msgBox.classList.remove('hidden');
+    }
+    await checkCookiesStatus();
+    setTimeout(() => {
+      closeCookieModal();
+      const urlInput = document.getElementById('video-url');
+      if (urlInput && urlInput.value.trim()) {
+        fetchVideoInfo();
+      }
+    }, 900);
+  } catch (err) {
+    if (msgBox) {
+      msgBox.className = 'text-xs text-red-400 font-medium mt-2';
+      msgBox.innerText = err.message;
+      msgBox.classList.remove('hidden');
+    }
+  }
+}
+
+async function clearCookies() {
+  try {
+    await fetch(`${API_BASE}/api/cookies`, { method: 'DELETE' });
+    const input = document.getElementById('cookie-textarea');
+    if (input) input.value = '';
+    await checkCookiesStatus();
+    closeCookieModal();
+  } catch (e) {}
+}
 
 async function pasteClipboard() {
   try {
@@ -495,7 +805,16 @@ function downloadMedia(encodedUrl, formatId, type, btnElement) {
 
 function showError(msg) {
   const errorCard = document.getElementById('error-card');
-  document.getElementById('error-msg').innerText = msg;
+  const errorMsg = document.getElementById('error-msg');
+  const cookieFixBtn = document.getElementById('error-cookie-btn');
+  errorMsg.innerText = msg;
+  if (cookieFixBtn) {
+    if (msg.toLowerCase().includes('bot') || msg.toLowerCase().includes('cookies') || msg.toLowerCase().includes('sign in')) {
+      cookieFixBtn.classList.remove('hidden');
+    } else {
+      cookieFixBtn.classList.add('hidden');
+    }
+  }
   errorCard.classList.remove('hidden');
   errorCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -574,8 +893,16 @@ HTML_PAGE = f"""<!DOCTYPE html>
         <a href="#faq" class="hover:text-white transition">FAQ</a>
       </nav>
 
-      <div class="flex items-center space-x-3">
-        <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+      <div class="flex items-center space-x-2.5">
+        <button
+          onclick="openCookieModal()"
+          class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 transition cursor-pointer"
+          title="Configure YouTube Cookies for Cloud Anti-Bot Bypass"
+        >
+          <span id="cookie-status-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+          <span id="cookie-status-text">YT Cookies Setup</span>
+        </button>
+        <span class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
           <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
           Live Production API
         </span>
@@ -664,9 +991,17 @@ HTML_PAGE = f"""<!DOCTYPE html>
 
     <div id="error-card" class="hidden mb-8 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 flex items-start gap-3">
       <i data-lucide="alert-circle" class="w-5 h-5 flex-shrink-0 mt-0.5"></i>
-      <div>
+      <div class="flex-grow">
         <h4 class="font-semibold text-sm">Download Error</h4>
         <p id="error-msg" class="text-xs text-red-300/90 mt-0.5">Link invalid hai ya video private hai. Bara-e-karam link check karein.</p>
+        <button
+          id="error-cookie-btn"
+          onclick="openCookieModal()"
+          class="hidden mt-3 px-3.5 py-1.5 bg-red-500/20 hover:bg-red-500/30 text-red-200 border border-red-500/40 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+        >
+          <i data-lucide="key" class="w-3.5 h-3.5"></i>
+          YouTube Anti-Bot Cookies Add Karein (1-Minute Fix)
+        </button>
       </div>
     </div>
 
@@ -775,6 +1110,58 @@ HTML_PAGE = f"""<!DOCTYPE html>
       </div>
     </div>
   </main>
+
+  <!-- YouTube Anti-Bot Cookie Setup Modal -->
+  <div id="cookie-modal" class="hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="glassmorphism max-w-lg w-full rounded-2xl p-6 border border-gray-700 shadow-2xl">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-lg font-bold text-white flex items-center gap-2">
+          <i data-lucide="shield-check" class="w-5 h-5 text-emerald-400"></i>
+          YouTube Cloud Anti-Bot Cookies Setup
+        </h3>
+        <button onclick="closeCookieModal()" class="text-gray-400 hover:text-white p-1 rounded-lg">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <p class="text-xs text-gray-300 leading-relaxed mb-3">
+        Agar Railway ke cloud IP par YouTube <b>"Sign in to confirm you're not a bot"</b> dikhaye, to apni YouTube cookies yahan paste kar dein (Netscape <code>cookies.txt</code>, <b>Cookie-Editor JSON</b>, ya raw Cookie header):
+      </p>
+      <ol class="text-xs text-gray-400 list-decimal list-inside space-y-1 mb-4">
+        <li>Chrome mn <b>"Get cookies.txt LOCALLY"</b> ya <b>"Cookie-Editor"</b> extension install karein.</li>
+        <li><b>youtube.com</b> open kar ke extension se cookies <b>Export / Copy</b> karein.</li>
+        <li>Niche box mn paste kar ke <b>Save Cookies</b> par click karein.</li>
+      </ol>
+      <textarea
+        id="cookie-textarea"
+        rows="6"
+        placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;... (ya JSON / Cookie header paste karein)"
+        class="w-full bg-dark-900/90 text-gray-200 font-mono text-xs p-3 rounded-xl border border-gray-700 focus:border-blue-500 focus:outline-none"
+      ></textarea>
+      <div id="cookie-save-msg" class="hidden"></div>
+      <div class="flex items-center justify-between mt-4 pt-2 border-t border-gray-800">
+        <button
+          onclick="clearCookies()"
+          class="px-3 py-2 text-xs font-medium text-red-400 hover:text-red-300 transition cursor-pointer"
+        >
+          Clear Saved Cookies
+        </button>
+        <div class="flex items-center gap-2">
+          <button
+            onclick="closeCookieModal()"
+            class="px-4 py-2 text-xs font-semibold text-gray-300 hover:text-white bg-gray-800 rounded-lg transition cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            onclick="saveCookies()"
+            class="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg shadow-lg shadow-blue-600/30 transition cursor-pointer"
+          >
+            Save Cookies
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <footer class="w-full border-t border-gray-800/80 py-8 bg-dark-900 text-center text-xs text-gray-500">
     <div class="max-w-6xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-4">
