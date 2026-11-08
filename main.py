@@ -263,6 +263,8 @@ def extract_info_with_fallback(url: str, download: bool = False, extra_opts: Opt
                     info = ydl.extract_info(url, download=download)
                     if info and (info.get('formats') or info.get('url')):
                         return info, ydl
+                    else:
+                        last_error = Exception("Yeh video YouTube par unavailable ya delete ho chuki hai.")
             except Exception as e:
                 last_error = e
                 continue
@@ -447,7 +449,14 @@ def get_video_info(url: str = Query(..., description="Target video URL")):
         }
 
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Error extracting video: {str(e) or repr(e)}")
+        err = str(e)
+        if "unavailable" in err.lower() or "dastiyab" in err.lower():
+            detail = "Yeh video YouTube par unavailable ya delete ho chuki hai. Bara-e-karam YouTube par chalne wali koi doosri video try karein."
+        elif "bot" in err.lower() or "sign in" in err.lower():
+            detail = "YouTube bot verification trigger ho gaya hai. Bara-e-karam YouTube Cookies add karein."
+        else:
+            detail = f"Error extracting video: {err}"
+        raise HTTPException(status_code=400, detail=detail)
 
 
 @app.get("/api/download")
@@ -540,7 +549,14 @@ def download_video(
         )
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Download failed: {str(e) or repr(e)}")
+        err = str(e)
+        if "unavailable" in err.lower() or "dastiyab" in err.lower():
+            detail = "Download failed: Yeh video YouTube par unavailable ya delete ho chuki hai."
+        elif "requested format is not available" in err.lower():
+            detail = "Download failed: Yeh format is video ke liye available nahi hai ya video remove ho chuki hai."
+        else:
+            detail = f"Download failed: {err}"
+        raise HTTPException(status_code=500, detail=detail)
 
 
 # Embedded Production Frontend JavaScript (No Demo Mode, Direct Live Railway Calls + YouTube Cookie Setup)
