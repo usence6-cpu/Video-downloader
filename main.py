@@ -398,6 +398,22 @@ def normalize_to_netscape_cookies(raw: str) -> str:
     return "\n".join(out) + "\n" if len(out) > 1 else ""
 
 
+def analyze_cookies(netscape_text: str) -> dict:
+    """Checks which important YouTube login cookies are present in a Netscape cookie file."""
+    names = set()
+    for line in netscape_text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 7:
+            names.add(parts[5].strip())
+    important = ["SID", "HSID", "SSID", "APISID", "SAPISID",
+                 "__Secure-1PSID", "__Secure-3PSID", "__Secure-1PAPISID", "__Secure-3PAPISID", "LOGIN_INFO"]
+    missing = [n for n in important if n not in names]
+    has_auth = any(n in names for n in ("SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"))
+    return {"total": len(names), "missing": missing, "has_auth": has_auth, "complete": not missing}
+
+
 def get_active_cookiefile() -> Optional[str]:
     """Returns path to valid Netscape cookies file if configured via UI or YOUTUBE_COOKIES env var."""
     if COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 35:
@@ -450,8 +466,10 @@ def get_base_ydl_opts(use_impersonate: bool = True, for_download: bool = False):
         'noplaylist': True,
         'geo_bypass': True,
         'ignore_no_formats_error': False,
-        # Enable Node.js runtime explicitly so yt-dlp solves YouTube JS/n-challenges on Railway
-        'js_runtimes': {'node': {}},
+        # JS runtimes for YouTube n/sig challenges (Deno >= 2.3 or Node >= 22 required by yt-dlp)
+        'js_runtimes': {'deno': {}, 'node': {}},
+        # Allow fetching the EJS challenge solver scripts if the bundled package is missing/outdated
+        'remote_components': ['ejs:github'],
     }
 
     if use_impersonate:
@@ -639,9 +657,27 @@ def save_youtube_cookies(payload: CookiePayload):
             "message": "Dhyan Dein: Aap ne Google.com ki cookies copy ki hain. YouTube video download ke liye https://www.youtube.com open kar ke wahan se extension se Export karein!"
         }
 
+    check = analyze_cookies(normalized)
+    if not check["has_auth"]:
+        return {
+            "status": "warning",
+            "configured": True,
+            "check": check,
+            "message": "Cookies save ho gayin, lekin in mein login cookies (SAPISID / __Secure-3PAPISID) nahi hain. YouTube par login kar ke dobara Export karein."
+        }
+    if check["missing"]:
+        return {
+            "status": "ok",
+            "configured": True,
+            "check": check,
+            "lines": len(normalized.splitlines()) - 1,
+            "message": f"Cookies saved ({check['total']} cookies). Note: kuch login cookies missing hain ({', '.join(check['missing'][:6])}). Agar phir bhi error aaye to Incognito window se dobara Export karein."
+        }
+
     return {
         "status": "ok",
         "configured": True,
+        "check": check,
         "lines": len(normalized.splitlines()) - 1,
         "message": "YouTube cookies successfully saved! Ab har YouTube video bina bot-error ke download hogi."
     }
@@ -668,7 +704,18 @@ def debug_extraction(url: str = Query("https://youtu.be/38tbtivKIyE")):
     except Exception as e:
         ping_resp = f"error: {e}"
 
+    def _runtime_version(cmd):
+        try:
+            out = subprocess.run([cmd, "--version"], capture_output=True, text=True, timeout=5)
+            return (out.stdout or out.stderr).strip().splitlines()[0]
+        except Exception as e:
+            return f"missing ({e.__class__.__name__})"
+
     result = {
+        "yt_dlp_version": yt_dlp.version.__version__,
+        "deno": _runtime_version("deno"),
+        "node": _runtime_version("node"),
+        "cookie_check": analyze_cookies(Path(get_active_cookiefile()).read_text(encoding="utf-8")) if get_active_cookiefile() else None,
         "cookiefile_exists": get_active_cookiefile() is not None,
         "bgutil_binary": find_bgutil_binary(),
         "bgutil_http_ping": ping_resp,
@@ -993,13 +1040,14 @@ async function saveCookies() {
       msgBox.classList.remove('hidden');
     }
     await checkCookiesStatus();
+    const hasMissing = data.check && data.check.missing && data.check.missing.length > 0;
     setTimeout(() => {
       closeCookieModal();
       const urlInput = document.getElementById('video-url');
       if (urlInput && urlInput.value.trim()) {
         fetchVideoInfo();
       }
-    }, 900);
+    }, hasMissing ? 4000 : 900);
   } catch (err) {
     if (msgBox) {
       msgBox.className = 'text-xs text-red-400 font-medium mt-2';

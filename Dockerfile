@@ -14,6 +14,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     && rm -rf /var/lib/apt/lists/*
 
+# Install Deno JS runtime (yt-dlp needs Deno >= 2.3 or Node >= 22 to solve YouTube n/sig challenges;
+# Debian's apt nodejs is too old and gets ignored -> "Requested format is not available")
+RUN curl -fsSL https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip -o /tmp/deno.zip && \
+    unzip -q -o /tmp/deno.zip -d /usr/local/bin/ && \
+    chmod +x /usr/local/bin/deno && \
+    rm -f /tmp/deno.zip && \
+    deno --version
+
 # Install bgutil-pot Rust PO-Token server & extract matching yt-dlp plugin for YouTube Datacenter Anti-Bot bypass
 RUN curl -sSL https://github.com/jim60105/bgutil-ytdlp-pot-provider-rs/releases/latest/download/bgutil-pot-linux-x86_64 -o /usr/local/bin/bgutil-pot && \
     chmod +x /usr/local/bin/bgutil-pot && \
